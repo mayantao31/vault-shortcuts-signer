@@ -516,67 +516,76 @@ def build_workflow(
 
 
 def build_vault_share() -> dict:
-    """万能分享归档 v3.4:
+    """万能分享归档 v3.5:
     - Direct short-pause zh-CN voice dictation (no menu). Empty comment is always valid and never fails.
-    - Every conditional evaluates pure Text, pure Number (count), or ExtensionInput (zero iOS 18/26 coercion errors).
-    - Priority: URL (+ Safari page_title/page_text) -> PDF direct upload -> Single/Multi images (JPEG 80% + batch_id/index/total + failure count) -> Plain text clip.
+    - Safari-only webpage extraction: ONLY calls properties.safariwebpage when item type contains 'Safari'
+      (prevents hanging when sharing Douyin/Bilibili/Xiaohongshu/WeChat short video URLs).
+    - Local video guard: prevents raw .mp4/.mov files from freezing JSON text coercion.
+    - Every conditional evaluates pure Text, pure Number (count), or ExtensionInput.
+    - Priority: URL -> PDF direct upload -> Single/Multi images -> Local video guard -> Plain text clip.
     """
-    token_id = stable_uuid("vault-share-v34:token")
-    empty_id = stable_uuid("vault-share-v34:empty")
-    if_has_input_grp = stable_uuid("vault-share-v34:if-has-input")
+    token_id = stable_uuid("vault-share-v35:token")
+    empty_id = stable_uuid("vault-share-v35:empty")
+    if_has_input_grp = stable_uuid("vault-share-v35:if-has-input")
 
-    app_actions, app_text_id, app_enc_var = build_app_actions("vault-share-v34", empty_id)
-    comment_dictate_id = stable_uuid("vault-share-v34:dictate-comment")
-    comment_text_id = stable_uuid("vault-share-v34:comment-text")
+    app_actions, app_text_id, app_enc_var = build_app_actions("vault-share-v35", empty_id)
+    comment_dictate_id = stable_uuid("vault-share-v35:dictate-comment")
+    comment_text_id = stable_uuid("vault-share-v35:comment-text")
 
-    gps_actions, gps = build_gps_actions("vault-share-v34", empty_id)
+    gps_actions, gps = build_gps_actions("vault-share-v35", empty_id)
 
-    # Priority 1: URL + Safari rendered page contents
-    detect_url_id = stable_uuid("vault-share-v34:detect-url")
-    url_text_id = stable_uuid("vault-share-v34:url-text")
-    if_url_grp = stable_uuid("vault-share-v34:if-url")
-    page_title_id = stable_uuid("vault-share-v34:safari-title")
-    page_text_id = stable_uuid("vault-share-v34:safari-contents")
-    if_url_comment_grp = stable_uuid("vault-share-v34:if-url-comment")
-    url_note_with_comment_id = stable_uuid("vault-share-v34:url-note-with-comment")
-    url_note_plain_id = stable_uuid("vault-share-v34:url-note-plain")
-    url_resp_id = stable_uuid("vault-share-v34:url-upload")
-    url_resp_text_id = stable_uuid("vault-share-v34:url-upload-text")
-    if_url_ok_grp = stable_uuid("vault-share-v34:if-url-ok")
+    item_type_id = stable_uuid("vault-share-v35:item-type")
+    item_type_text_id = stable_uuid("vault-share-v35:item-type-text")
+
+    # Priority 1: URL (+ Safari-only rendered page contents)
+    detect_url_id = stable_uuid("vault-share-v35:detect-url")
+    url_text_id = stable_uuid("vault-share-v35:url-text")
+    if_url_grp = stable_uuid("vault-share-v35:if-url")
+    if_safari_grp = stable_uuid("vault-share-v35:if-safari")
+    page_title_id = stable_uuid("vault-share-v35:safari-title")
+    page_text_id = stable_uuid("vault-share-v35:safari-contents")
+    if_url_comment_grp = stable_uuid("vault-share-v35:if-url-comment")
+    url_note_with_comment_id = stable_uuid("vault-share-v35:url-note-with-comment")
+    url_note_plain_id = stable_uuid("vault-share-v35:url-note-plain")
+    url_resp_id = stable_uuid("vault-share-v35:url-upload")
+    url_resp_text_id = stable_uuid("vault-share-v35:url-upload-text")
+    if_url_ok_grp = stable_uuid("vault-share-v35:if-url-ok")
 
     # Priority 2: PDF direct upload
-    file_ext_id = stable_uuid("vault-share-v34:file-ext")
-    file_ext_text_id = stable_uuid("vault-share-v34:file-ext-text")
-    file_name_id = stable_uuid("vault-share-v34:file-name")
-    file_name_text_id = stable_uuid("vault-share-v34:file-name-text")
-    if_pdf_grp = stable_uuid("vault-share-v34:if-pdf")
-    pdf_resp_id = stable_uuid("vault-share-v34:pdf-upload")
-    pdf_resp_text_id = stable_uuid("vault-share-v34:pdf-upload-text")
-    if_pdf_ok_grp = stable_uuid("vault-share-v34:if-pdf-ok")
+    file_ext_id = stable_uuid("vault-share-v35:file-ext")
+    file_ext_text_id = stable_uuid("vault-share-v35:file-ext-text")
+    file_name_id = stable_uuid("vault-share-v35:file-name")
+    file_name_text_id = stable_uuid("vault-share-v35:file-name-text")
+    if_pdf_grp = stable_uuid("vault-share-v35:if-pdf")
+    pdf_resp_id = stable_uuid("vault-share-v35:pdf-upload")
+    pdf_resp_text_id = stable_uuid("vault-share-v35:pdf-upload-text")
+    if_pdf_ok_grp = stable_uuid("vault-share-v35:if-pdf-ok")
 
-    # Priority 3: Pure images (tested via Count > 0 instead of Image object existence)
-    detect_img_id = stable_uuid("vault-share-v34:detect-images")
-    img_count_id = stable_uuid("vault-share-v34:img-count")
-    if_img_grp = stable_uuid("vault-share-v34:if-images")
-    batch_date_id = stable_uuid("vault-share-v34:batch-date")
-    batch_id_uuid = stable_uuid("vault-share-v34:batch-id")
-    zero_num_id = stable_uuid("vault-share-v34:zero-num")
-    repeat_img_grp = stable_uuid("vault-share-v34:repeat-images")
-    repeat_img_end_id = stable_uuid("vault-share-v34:repeat-images-end")
-    convert_img_id = stable_uuid("vault-share-v34:convert-image")
-    img_resp_id = stable_uuid("vault-share-v34:img-upload")
-    img_resp_text_id = stable_uuid("vault-share-v34:img-upload-text")
-    if_img_fail_grp = stable_uuid("vault-share-v34:if-img-fail")
-    inc_fail_id = stable_uuid("vault-share-v34:inc-fail")
-    if_any_fail_grp = stable_uuid("vault-share-v34:if-any-fail")
+    # Priority 3: Pure images (tested via Count > 0)
+    detect_img_id = stable_uuid("vault-share-v35:detect-images")
+    img_count_id = stable_uuid("vault-share-v35:img-count")
+    if_img_grp = stable_uuid("vault-share-v35:if-images")
+    batch_date_id = stable_uuid("vault-share-v35:batch-date")
+    batch_id_uuid = stable_uuid("vault-share-v35:batch-id")
+    zero_num_id = stable_uuid("vault-share-v35:zero-num")
+    repeat_img_grp = stable_uuid("vault-share-v35:repeat-images")
+    repeat_img_end_id = stable_uuid("vault-share-v35:repeat-images-end")
+    convert_img_id = stable_uuid("vault-share-v35:convert-image")
+    img_resp_id = stable_uuid("vault-share-v35:img-upload")
+    img_resp_text_id = stable_uuid("vault-share-v35:img-upload-text")
+    if_img_fail_grp = stable_uuid("vault-share-v35:if-img-fail")
+    inc_fail_id = stable_uuid("vault-share-v35:inc-fail")
+    if_any_fail_grp = stable_uuid("vault-share-v35:if-any-fail")
 
-    # Priority 4: Plain text / clip fallback
-    if_clip_comment_grp = stable_uuid("vault-share-v34:if-clip-comment")
-    clip_note_with_comment_id = stable_uuid("vault-share-v34:clip-note-with-comment")
-    clip_note_plain_id = stable_uuid("vault-share-v34:clip-note-plain")
-    clip_resp_id = stable_uuid("vault-share-v34:clip-upload")
-    clip_resp_text_id = stable_uuid("vault-share-v34:clip-upload-text")
-    if_clip_ok_grp = stable_uuid("vault-share-v34:if-clip-ok")
+    # Priority 4: Guard local video files (.mp4 / .mov) before plain text clip fallback
+    if_mp4_grp = stable_uuid("vault-share-v35:if-mp4")
+    if_mov_grp = stable_uuid("vault-share-v35:if-mov")
+    if_clip_comment_grp = stable_uuid("vault-share-v35:if-clip-comment")
+    clip_note_with_comment_id = stable_uuid("vault-share-v35:clip-note-with-comment")
+    clip_note_plain_id = stable_uuid("vault-share-v35:clip-note-plain")
+    clip_resp_id = stable_uuid("vault-share-v35:clip-upload")
+    clip_resp_text_id = stable_uuid("vault-share-v35:clip-upload-text")
+    if_clip_ok_grp = stable_uuid("vault-share-v35:if-clip-ok")
 
     actions: list[dict] = [
         token_text_action(token_id),
@@ -595,13 +604,22 @@ def build_vault_share() -> dict:
         ),
         to_text_action(comment_text_id, "附言文本", comment_dictate_id, "语音附言"),
         *safe_url_encode_into_var(
-            "vault-share-v34:enc-comment",
+            "vault-share-v35:enc-comment",
             out_attachment(comment_text_id, "附言文本"),
             out_token(comment_text_id, "附言文本"),
             "EncodedComment",
             empty_id,
         ),
         *gps_actions,
+        action(
+            "is.workflow.actions.getitemtype",
+            {
+                "UUID": item_type_id,
+                "CustomOutputName": "输入类型",
+                "WFInput": ext_input_attachment(),
+            },
+        ),
+        to_text_action(item_type_text_id, "输入类型文本", item_type_id, "输入类型"),
         # --- Priority 1: URL / Webpage ---
         action(
             "is.workflow.actions.detect.link",
@@ -613,6 +631,8 @@ def build_vault_share() -> dict:
         ),
         to_text_action(url_text_id, "链接文本", detect_url_id, "提取链接"),
         if_start(if_url_grp, out_attachment(url_text_id, "链接文本"), 100),
+        # Only read Safari rendered page contents for genuine Safari Web Page items (prevents hang on video URLs)
+        if_start(if_safari_grp, out_attachment(item_type_text_id, "输入类型文本"), 99, string_value="Safari"),
         action(
             "is.workflow.actions.properties.safariwebpage",
             {
@@ -620,6 +640,13 @@ def build_vault_share() -> dict:
                 "CustomOutputName": "网页标题",
                 "WFInput": ext_input_attachment(),
                 "WFContentItemPropertyName": "Name",
+            },
+        ),
+        action(
+            "is.workflow.actions.setvariable",
+            {
+                "WFVariableName": "PageTitle",
+                "WFInput": out_attachment(page_title_id, "网页标题"),
             },
         ),
         action(
@@ -631,13 +658,37 @@ def build_vault_share() -> dict:
                 "WFContentItemPropertyName": "Page Contents",
             },
         ),
+        action(
+            "is.workflow.actions.setvariable",
+            {
+                "WFVariableName": "PageText",
+                "WFInput": out_attachment(page_text_id, "网页正文"),
+            },
+        ),
+        if_otherwise(if_safari_grp),
+        action(
+            "is.workflow.actions.setvariable",
+            {
+                "WFVariableName": "PageTitle",
+                "WFInput": out_attachment(empty_id, "空文本"),
+            },
+        ),
+        action(
+            "is.workflow.actions.setvariable",
+            {
+                "WFVariableName": "PageText",
+                "WFInput": out_attachment(empty_id, "空文本"),
+            },
+        ),
+        if_end(if_safari_grp),
+        # Build clean UrlNoteBody from extracted URL text (never re-coercing rich media in ExtensionInput)
         if_start(if_url_comment_grp, out_attachment(comment_text_id, "附言文本"), 100),
         action(
             "is.workflow.actions.gettext",
             {
                 "UUID": url_note_with_comment_id,
                 "CustomOutputName": "带附言链接",
-                "WFTextActionText": concat_token([out_ref(comment_text_id, "附言文本"), "\n", ext_input_ref()]),
+                "WFTextActionText": concat_token([out_ref(comment_text_id, "附言文本"), "\n", out_ref(url_text_id, "链接文本")]),
             },
         ),
         action(
@@ -653,7 +704,7 @@ def build_vault_share() -> dict:
             {
                 "UUID": url_note_plain_id,
                 "CustomOutputName": "纯链接内容",
-                "WFTextActionText": concat_token([ext_input_ref()]),
+                "WFTextActionText": out_token(url_text_id, "链接文本"),
             },
         ),
         action(
@@ -686,8 +737,8 @@ def build_vault_share() -> dict:
                         ("note", var_token("UrlNoteBody")),
                         ("url", out_token(url_text_id, "链接文本")),
                         ("comment", out_token(comment_text_id, "附言文本")),
-                        ("page_title", out_token(page_title_id, "网页标题")),
-                        ("page_text", out_token(page_text_id, "网页正文")),
+                        ("page_title", var_token("PageTitle")),
+                        ("page_text", var_token("PageText")),
                         ("source", token_string("ios-share")),
                         ("source_app", out_token(app_text_id, "来源App文本")),
                         ("lat", var_token(gps["lat_var"])),
@@ -704,7 +755,7 @@ def build_vault_share() -> dict:
             "is.workflow.actions.notification",
             {
                 "WFNotificationActionTitle": "万能分享归档",
-                "WFNotificationActionBody": "链接与网页内容已发送至个人知识库整理，完成后推送提醒",
+                "WFNotificationActionBody": "链接已发送至个人知识库整理，完成后推送提醒",
                 "WFNotificationActionSound": True,
             },
         ),
@@ -747,7 +798,7 @@ def build_vault_share() -> dict:
         ),
         to_text_action(file_name_text_id, "文件名文本", file_name_id, "文件名"),
         *safe_url_encode_into_var(
-            "vault-share-v34:enc-filename",
+            "vault-share-v35:enc-filename",
             out_attachment(file_name_text_id, "文件名文本"),
             out_token(file_name_text_id, "文件名文本"),
             "EncodedFileName",
@@ -963,8 +1014,28 @@ def build_vault_share() -> dict:
             },
         ),
         if_end(if_any_fail_grp),
-        # --- Priority 4: Plain Text / Clip Fallback ---
+        # --- Priority 4: Guard local video files (.mp4/.mov) then Plain Text / Clip Fallback ---
         if_otherwise(if_img_grp),
+        if_start(if_mp4_grp, out_attachment(file_ext_text_id, "扩展名文本"), 4, string_value="mp4"),
+        action(
+            "is.workflow.actions.notification",
+            {
+                "WFNotificationActionTitle": "暂不支持本地视频原文件",
+                "WFNotificationActionBody": "请分享短视频链接（而非本地 mp4 文件），以便云端高速解析",
+                "WFNotificationActionSound": True,
+            },
+        ),
+        if_otherwise(if_mp4_grp),
+        if_start(if_mov_grp, out_attachment(file_ext_text_id, "扩展名文本"), 4, string_value="mov"),
+        action(
+            "is.workflow.actions.notification",
+            {
+                "WFNotificationActionTitle": "暂不支持本地视频原文件",
+                "WFNotificationActionBody": "请分享短视频链接（而非本地 mov 文件），以便云端高速解析",
+                "WFNotificationActionSound": True,
+            },
+        ),
+        if_otherwise(if_mov_grp),
         if_start(if_clip_comment_grp, out_attachment(comment_text_id, "附言文本"), 100),
         action(
             "is.workflow.actions.gettext",
@@ -1055,6 +1126,8 @@ def build_vault_share() -> dict:
             },
         ),
         if_end(if_clip_ok_grp),
+        if_end(if_mov_grp),
+        if_end(if_mp4_grp),
         if_end(if_img_grp),
         if_end(if_pdf_grp),
         if_end(if_url_grp),
