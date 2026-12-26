@@ -500,83 +500,67 @@ def build_workflow(
 
 
 def build_vault_share() -> dict:
-    """万能分享归档 v3.2:
-    - Lets user choose: 「直接归档（不说话）」 (instant silent upload) OR 「语音附言后归档」 (short-pause voice dictation).
-    - Empty comment is ALWAYS valid and never treated as invalid/failed.
+    """万能分享归档 v3.3:
+    - Starts short-pause zh-CN voice dictation directly (no menu). Empty comment is always valid and never fails.
     - Safe empty-value guards on comment, filename, source_app, and GPS so uploads never stall or prompt.
     - Priority: URL (+ Safari page_title/page_text) -> PDF direct upload -> Single/Multi images (JPEG 80% + batch_id/index/total + failure count) -> Plain text clip.
     """
-    token_id = stable_uuid("vault-share-v32:token")
-    empty_id = stable_uuid("vault-share-v32:empty")
-    if_has_input_grp = stable_uuid("vault-share-v32:if-has-input")
+    token_id = stable_uuid("vault-share-v33:token")
+    empty_id = stable_uuid("vault-share-v33:empty")
+    if_has_input_grp = stable_uuid("vault-share-v33:if-has-input")
 
-    app_actions, app_id, app_enc_var = build_app_actions("vault-share-v32", empty_id)
+    app_actions, app_id, app_enc_var = build_app_actions("vault-share-v33", empty_id)
 
-    comment_menu_grp = stable_uuid("vault-share-v32:comment-menu")
-    comment_dictate_id = stable_uuid("vault-share-v32:dictate-comment")
+    comment_dictate_id = stable_uuid("vault-share-v33:dictate-comment")
 
-    gps_actions, gps = build_gps_actions("vault-share-v32", empty_id)
+    gps_actions, gps = build_gps_actions("vault-share-v33", empty_id)
 
     # Priority 1: URL + Safari rendered page contents
-    detect_url_id = stable_uuid("vault-share-v32:detect-url")
-    if_url_grp = stable_uuid("vault-share-v32:if-url")
-    page_title_id = stable_uuid("vault-share-v32:safari-title")
-    page_text_id = stable_uuid("vault-share-v32:safari-contents")
-    if_url_comment_grp = stable_uuid("vault-share-v32:if-url-comment")
-    url_note_with_comment_id = stable_uuid("vault-share-v32:url-note-with-comment")
-    url_note_plain_id = stable_uuid("vault-share-v32:url-note-plain")
-    url_resp_id = stable_uuid("vault-share-v32:url-upload")
-    if_url_ok_grp = stable_uuid("vault-share-v32:if-url-ok")
+    detect_url_id = stable_uuid("vault-share-v33:detect-url")
+    if_url_grp = stable_uuid("vault-share-v33:if-url")
+    page_title_id = stable_uuid("vault-share-v33:safari-title")
+    page_text_id = stable_uuid("vault-share-v33:safari-contents")
+    if_url_comment_grp = stable_uuid("vault-share-v33:if-url-comment")
+    url_note_with_comment_id = stable_uuid("vault-share-v33:url-note-with-comment")
+    url_note_plain_id = stable_uuid("vault-share-v33:url-note-plain")
+    url_resp_id = stable_uuid("vault-share-v33:url-upload")
+    if_url_ok_grp = stable_uuid("vault-share-v33:if-url-ok")
 
     # Priority 2: PDF direct upload
-    file_ext_id = stable_uuid("vault-share-v32:file-ext")
-    file_name_id = stable_uuid("vault-share-v32:file-name")
-    if_pdf_grp = stable_uuid("vault-share-v32:if-pdf")
-    pdf_resp_id = stable_uuid("vault-share-v32:pdf-upload")
-    if_pdf_ok_grp = stable_uuid("vault-share-v32:if-pdf-ok")
+    file_ext_id = stable_uuid("vault-share-v33:file-ext")
+    file_name_id = stable_uuid("vault-share-v33:file-name")
+    if_pdf_grp = stable_uuid("vault-share-v33:if-pdf")
+    pdf_resp_id = stable_uuid("vault-share-v33:pdf-upload")
+    if_pdf_ok_grp = stable_uuid("vault-share-v33:if-pdf-ok")
 
     # Priority 3: Pure images (single or multi with internal batch_id + failure count)
-    detect_img_id = stable_uuid("vault-share-v32:detect-images")
-    if_img_grp = stable_uuid("vault-share-v32:if-images")
-    batch_date_id = stable_uuid("vault-share-v32:batch-date")
-    batch_id_uuid = stable_uuid("vault-share-v32:batch-id")
-    img_count_id = stable_uuid("vault-share-v32:img-count")
-    zero_num_id = stable_uuid("vault-share-v32:zero-num")
-    repeat_img_grp = stable_uuid("vault-share-v32:repeat-images")
-    repeat_img_end_id = stable_uuid("vault-share-v32:repeat-images-end")
-    convert_img_id = stable_uuid("vault-share-v32:convert-image")
-    img_resp_id = stable_uuid("vault-share-v32:img-upload")
-    if_img_fail_grp = stable_uuid("vault-share-v32:if-img-fail")
-    inc_fail_id = stable_uuid("vault-share-v32:inc-fail")
-    if_any_fail_grp = stable_uuid("vault-share-v32:if-any-fail")
+    detect_img_id = stable_uuid("vault-share-v33:detect-images")
+    if_img_grp = stable_uuid("vault-share-v33:if-images")
+    batch_date_id = stable_uuid("vault-share-v33:batch-date")
+    batch_id_uuid = stable_uuid("vault-share-v33:batch-id")
+    img_count_id = stable_uuid("vault-share-v33:img-count")
+    zero_num_id = stable_uuid("vault-share-v33:zero-num")
+    repeat_img_grp = stable_uuid("vault-share-v33:repeat-images")
+    repeat_img_end_id = stable_uuid("vault-share-v33:repeat-images-end")
+    convert_img_id = stable_uuid("vault-share-v33:convert-image")
+    img_resp_id = stable_uuid("vault-share-v33:img-upload")
+    if_img_fail_grp = stable_uuid("vault-share-v33:if-img-fail")
+    inc_fail_id = stable_uuid("vault-share-v33:inc-fail")
+    if_any_fail_grp = stable_uuid("vault-share-v33:if-any-fail")
 
     # Priority 4: Plain text / clip fallback
-    if_clip_comment_grp = stable_uuid("vault-share-v32:if-clip-comment")
-    clip_note_with_comment_id = stable_uuid("vault-share-v32:clip-note-with-comment")
-    clip_note_plain_id = stable_uuid("vault-share-v32:clip-note-plain")
-    clip_resp_id = stable_uuid("vault-share-v32:clip-upload")
-    if_clip_ok_grp = stable_uuid("vault-share-v32:if-clip-ok")
-
-    opt_silent = "直接归档（不说话）"
-    opt_voice = "语音附言后归档"
+    if_clip_comment_grp = stable_uuid("vault-share-v33:if-clip-comment")
+    clip_note_with_comment_id = stable_uuid("vault-share-v33:clip-note-with-comment")
+    clip_note_plain_id = stable_uuid("vault-share-v33:clip-note-plain")
+    clip_resp_id = stable_uuid("vault-share-v33:clip-upload")
+    if_clip_ok_grp = stable_uuid("vault-share-v33:if-clip-ok")
 
     actions: list[dict] = [
         token_text_action(token_id),
         empty_text_action(empty_id),
         if_start(if_has_input_grp, ext_input_attachment(), 100),
         *app_actions,
-        # Default CommentText to empty so silent sending is always valid
-        action(
-            "is.workflow.actions.setvariable",
-            {
-                "WFVariableName": "CommentText",
-                "WFInput": out_attachment(empty_id, "空文本"),
-            },
-        ),
-        menu_start(comment_menu_grp, "归档方式", [opt_silent, opt_voice]),
-        menu_case(comment_menu_grp, opt_silent),
-        action("is.workflow.actions.nothing", {}),
-        menu_case(comment_menu_grp, opt_voice),
+        # Start voice dictation directly; empty result is safely allowed and never treated as invalid
         action(
             "is.workflow.actions.dictatetext",
             {
@@ -593,9 +577,8 @@ def build_vault_share() -> dict:
                 "WFInput": out_attachment(comment_dictate_id, "语音附言"),
             },
         ),
-        menu_end(comment_menu_grp),
         *safe_url_encode_into_var(
-            "vault-share-v32:enc-comment",
+            "vault-share-v33:enc-comment",
             var_attachment("CommentText"),
             var_token("CommentText"),
             "EncodedComment",

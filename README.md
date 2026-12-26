@@ -1,9 +1,9 @@
 # vault-shortcuts-signer
 
-Generates 3 keyless iOS 17/18 `.shortcut` binary plist files (v3.2) for the personal knowledge vault:
+Generates 3 keyless iOS 17/18 `.shortcut` binary plist files (v3.3) for the personal knowledge vault:
 
 1. `vault-share.shortcut` — **万能分享归档**
-   - 开头支持「直接归档（不说话）」与「语音附言后归档（短暂停顿自动结束）」二选一，**不说话/空附言永远正常发送**
+   - 直接开始中文语音附言听写（短暂停顿自动结束，不说话/空附言自动置空并照常发送，绝不报错或中断）
    - 分流优先级：**链接/网页优先**（提取 Safari 已渲染 `page_title` + `page_text`）→ **PDF 原件直传**（`POST /capture?type=pdf`）→ **纯图片批量上传**（JPEG 80% + `batch_id` / `index` / `total` + 失败计数）→ **纯文本摘录**
    - 采集元数据：`source_app` + **GPS 定位**（`lat`、`lng`、`location`），全部带空值安全兜底；入库时间以服务端为准
 2. `vault-screenshot.shortcut` — **截屏一键归档**
