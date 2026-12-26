@@ -29,17 +29,40 @@ jobs:
         run: |
           python3 generate_shortcuts.py --out-dir dist/unsigned
 
-      - name: Sign shortcuts via Shortcuty and verify Apple AEA1 headers
+      - name: Sign shortcuts via Shortcuty v1 API
+        id: sign
         run: |
-          python3 sign_shortcuts.py --unsigned-dir dist/unsigned --signed-dir dist/signed
+          mkdir -p dist/signed
+          SIGN_OK=true
+          for name in vault-ask.shortcut vault-note.shortcut vault-screenshot.shortcut; do
+            echo "Signing ${name} via https://sign.shortcuty.app/api/v1/sign..."
+            HTTP_CODE=$(curl --silent --show-error \
+              --max-time 60 \
+              --dump-header "dist/signed/${name}.headers" \
+              --output "dist/signed/${name}" \
+              --write-out '%{http_code}' \
+              --form "file=@dist/unsigned/${name};filename=${name}" \
+              'https://sign.shortcuty.app/api/v1/sign')
+            echo "HTTP status for ${name}: ${HTTP_CODE}"
+            cat "dist/signed/${name}.headers"
+            if [ "${HTTP_CODE}" != "200" ]; then
+              echo "Response preview:"
+              head -c 300 "dist/signed/${name}" || true
+              echo ""
+              SIGN_OK=false
+              break
+            fi
+          done
 
-      - name: Upload workflow artifacts
-        uses: actions/upload-artifact@v4
-        with:
-          name: signed-shortcuts
-          path: dist/signed/*.shortcut
+          if [ "${SIGN_OK}" = "true" ]; then
+            python3 sign_shortcuts.py --signed-dir dist/signed
+            echo "signed=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "signed=false" >> "$GITHUB_OUTPUT"
+          fi
 
       - name: Publish signed shortcuts to GitHub Release
+        if: steps.sign.outputs.signed == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ inputs.release_tag || 'v1.0.0' }}
@@ -56,5 +79,26 @@ jobs:
               dist/signed/vault-note.shortcut \
               dist/signed/vault-screenshot.shortcut \
               --title "Signed Keyless iOS Shortcuts (${RELEASE_TAG})" \
-              --notes "Keyless iOS 17/18 Shortcuts with verified Apple AEA1 signatures (signed via Shortcuty in GitHub Actions, since GitHub-hosted macOS runners are not signed into iCloud). Each shortcut prompts once for your personal knowledge vault Token on import via native \`WFWorkflowImportQuestions\`."
+              --notes "Keyless iOS 17/18 Shortcuts with verified Apple AEA1 signatures (mode: anyone). Each shortcut prompts once for your personal knowledge vault Token on import via native \`WFWorkflowImportQuestions\`."
+          fi
+
+      - name: Fallback - publish verified unsigned shortcuts to GitHub Release
+        if: steps.sign.outputs.signed != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          UNSIGNED_TAG: v1.0.0-unsigned
+        run: |
+          if gh release view "$UNSIGNED_TAG" >/dev/null 2>&1; then
+            gh release upload "$UNSIGNED_TAG" \
+              dist/unsigned/vault-ask.shortcut \
+              dist/unsigned/vault-note.shortcut \
+              dist/unsigned/vault-screenshot.shortcut \
+              --clobber
+          else
+            gh release create "$UNSIGNED_TAG" \
+              dist/unsigned/vault-ask.shortcut \
+              dist/unsigned/vault-note.shortcut \
+              dist/unsigned/vault-screenshot.shortcut \
+              --title "Unsigned Keyless iOS Shortcuts (${UNSIGNED_TAG})" \
+              --notes "Verified keyless binary plist .shortcut files (unsigned because CI signing was blocked). Upload to https://sign.shortcuty.app/ in a browser or sign locally on macOS with \`shortcuts sign --mode anyone\` to import on iPhone."
           fi
