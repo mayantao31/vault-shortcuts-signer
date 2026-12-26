@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
-"""Generate 3 upgraded (v3) keyless iOS 17/18 .shortcut binary plist files:
+"""Generate 3 upgraded (v3.1) keyless iOS 17/18 .shortcut binary plist files:
 
-1. vault-share.shortcut      (万能分享归档: URL-first priority, Safari rendered page text, direct PDF upload, multi-image batch_id/index/total + failure counter, short-pause voice comment, silent ISO timestamp + source app + focus mode)
-2. vault-screenshot.shortcut (截屏一键归档: instant screenshot or shared image + JPEG 80% compression + silent ISO timestamp + source app + focus mode + Camera Roll fallback)
-3. vault-voice.shortcut      (知识库语音助手: 3-mode voice hub — fast dictation note, long audio file recording (.m4a), and mute-safe Ask Vault + silent metadata + anti-loss fallback)
+1. vault-share.shortcut      (万能分享归档: URL-first priority, Safari rendered page text, direct PDF upload, multi-image batch_id/index/total + failure counter, short-pause voice comment, source_app + GPS lat/lng/location)
+2. vault-screenshot.shortcut (截屏一键归档: instant screenshot or shared image + JPEG 80% compression + source_app + GPS lat/lng/location + Camera Roll fallback)
+3. vault-voice.shortcut      (知识库语音助手: 3-mode voice hub — fast dictation note, long audio file recording (.m4a), and mute-safe Ask Vault + source_app + GPS on capture + anti-loss fallback)
 
+Timestamps are determined server-side upon ingestion (no captured_at or focus_mode).
 All shortcuts use native Apple WFWorkflowImportQuestions so the user pastes
 their personal knowledge vault Token once on import, with zero real secrets
 stored anywhere in the repository or generated files.
@@ -172,27 +173,11 @@ def url_encode_action(uuid_str: str, output_name: str, src_uuid: str, src_name: 
     )
 
 
-def build_silent_context_actions(prefix: str, include_batch_id: bool = False) -> tuple[list[dict], dict[str, str]]:
-    """Collect silent, zero-popup metadata: ISO 8601 time, current app, and Focus mode."""
-    date_id = stable_uuid(f"{prefix}:date")
-    iso_id = stable_uuid(f"{prefix}:iso-time")
-    iso_enc_id = stable_uuid(f"{prefix}:iso-time-enc")
+def build_app_actions(prefix: str) -> tuple[list[dict], dict[str, str]]:
+    """Capture current active app (instant, 0ms) plus URL-encoded form for query params."""
     app_id = stable_uuid(f"{prefix}:current-app")
     app_enc_id = stable_uuid(f"{prefix}:current-app-enc")
-    focus_id = stable_uuid(f"{prefix}:focus")
-    focus_enc_id = stable_uuid(f"{prefix}:focus-enc")
-
     acts = [
-        action(
-            "is.workflow.actions.date",
-            {
-                "UUID": date_id,
-                "CustomOutputName": "当前日期",
-                "WFDateActionMode": "Current Date",
-            },
-        ),
-        format_date_action(iso_id, "采集时间", date_id, "yyyy-MM-dd'T'HH:mm:ssXXXXX"),
-        url_encode_action(iso_enc_id, "编码时间", iso_id, "采集时间"),
         action(
             "is.workflow.actions.getcurrentapp",
             {
@@ -201,29 +186,62 @@ def build_silent_context_actions(prefix: str, include_batch_id: bool = False) ->
             },
         ),
         url_encode_action(app_enc_id, "编码来源App", app_id, "来源App"),
+    ]
+    return acts, {"app": app_id, "app_enc": app_enc_id}
+
+
+def build_gps_actions(prefix: str) -> tuple[list[dict], dict[str, str]]:
+    """Capture GPS latitude, longitude, and readable place name (plus URL-encoded name)."""
+    loc_id = stable_uuid(f"{prefix}:gps-location")
+    lat_id = stable_uuid(f"{prefix}:gps-lat")
+    lng_id = stable_uuid(f"{prefix}:gps-lng")
+    name_id = stable_uuid(f"{prefix}:gps-name")
+    name_enc_id = stable_uuid(f"{prefix}:gps-name-enc")
+
+    acts = [
         action(
-            "is.workflow.actions.dnd.getfocus",
+            "is.workflow.actions.getcurrentlocation",
             {
-                "UUID": focus_id,
-                "CustomOutputName": "专注模式",
+                "UUID": loc_id,
+                "CustomOutputName": "当前位置",
             },
         ),
-        url_encode_action(focus_enc_id, "编码专注模式", focus_id, "专注模式"),
+        action(
+            "is.workflow.actions.properties.locations",
+            {
+                "UUID": lat_id,
+                "CustomOutputName": "纬度",
+                "WFInput": out_attachment(loc_id, "当前位置"),
+                "WFContentItemPropertyName": "Latitude",
+            },
+        ),
+        action(
+            "is.workflow.actions.properties.locations",
+            {
+                "UUID": lng_id,
+                "CustomOutputName": "经度",
+                "WFInput": out_attachment(loc_id, "当前位置"),
+                "WFContentItemPropertyName": "Longitude",
+            },
+        ),
+        action(
+            "is.workflow.actions.properties.locations",
+            {
+                "UUID": name_id,
+                "CustomOutputName": "地点名称",
+                "WFInput": out_attachment(loc_id, "当前位置"),
+                "WFContentItemPropertyName": "Name",
+            },
+        ),
+        url_encode_action(name_enc_id, "编码地点名称", name_id, "地点名称"),
     ]
-    ids = {
-        "date": date_id,
-        "iso": iso_id,
-        "iso_enc": iso_enc_id,
-        "app": app_id,
-        "app_enc": app_enc_id,
-        "focus": focus_id,
-        "focus_enc": focus_enc_id,
+    return acts, {
+        "loc": loc_id,
+        "lat": lat_id,
+        "lng": lng_id,
+        "loc_name": name_id,
+        "loc_name_enc": name_enc_id,
     }
-    if include_batch_id:
-        batch_id = stable_uuid(f"{prefix}:batch-id")
-        acts.append(format_date_action(batch_id, "批次号", date_id, "yyyyMMddHHmmss"))
-        ids["batch"] = batch_id
-    return acts, ids
 
 
 def if_start(
@@ -365,62 +383,64 @@ def build_workflow(
 
 
 def build_vault_share() -> dict:
-    """万能分享归档 v3:
+    """万能分享归档 v3.1:
     Priority order:
-      1. URL / Safari webpage (fixes cover-thumbnail misrouting + includes Safari rendered page_title & page_text)
+      1. URL / Safari webpage (fixes cover-thumbnail misrouting + Safari rendered page_title & page_text)
       2. PDF file (direct raw application/pdf upload to /capture?type=pdf)
       3. Single / multiple images (JPEG 80% + batch_id/index/total + failure counter)
       4. Plain text / clip fallback
-    Comment input uses zh-CN voice dictation with After Short Pause (auto-ends on short pause).
+    Metadata: source_app + GPS (lat, lng, location). No captured_at or focus_mode.
     """
-    token_id = stable_uuid("vault-share-v3:token")
-    if_has_input_grp = stable_uuid("vault-share-v3:if-has-input")
+    token_id = stable_uuid("vault-share-v31:token")
+    if_has_input_grp = stable_uuid("vault-share-v31:if-has-input")
 
-    ctx_actions, ctx = build_silent_context_actions("vault-share-v3", include_batch_id=True)
-
-    comment_id = stable_uuid("vault-share-v3:dictate-comment")
-    comment_enc_id = stable_uuid("vault-share-v3:encode-comment")
+    app_actions, app_ids = build_app_actions("vault-share-v31")
+    comment_id = stable_uuid("vault-share-v31:dictate-comment")
+    comment_enc_id = stable_uuid("vault-share-v31:encode-comment")
+    gps_actions, gps = build_gps_actions("vault-share-v31")
 
     # Priority 1: URL + Safari rendered page contents
-    detect_url_id = stable_uuid("vault-share-v3:detect-url")
-    if_url_grp = stable_uuid("vault-share-v3:if-url")
-    page_title_id = stable_uuid("vault-share-v3:safari-title")
-    page_text_id = stable_uuid("vault-share-v3:safari-contents")
-    url_note_id = stable_uuid("vault-share-v3:url-combined-note")
-    url_resp_id = stable_uuid("vault-share-v3:url-upload")
-    if_url_ok_grp = stable_uuid("vault-share-v3:if-url-ok")
+    detect_url_id = stable_uuid("vault-share-v31:detect-url")
+    if_url_grp = stable_uuid("vault-share-v31:if-url")
+    page_title_id = stable_uuid("vault-share-v31:safari-title")
+    page_text_id = stable_uuid("vault-share-v31:safari-contents")
+    url_note_id = stable_uuid("vault-share-v31:url-combined-note")
+    url_resp_id = stable_uuid("vault-share-v31:url-upload")
+    if_url_ok_grp = stable_uuid("vault-share-v31:if-url-ok")
 
     # Priority 2: PDF direct upload
-    file_ext_id = stable_uuid("vault-share-v3:file-ext")
-    file_name_id = stable_uuid("vault-share-v3:file-name")
-    file_name_enc_id = stable_uuid("vault-share-v3:file-name-enc")
-    if_pdf_grp = stable_uuid("vault-share-v3:if-pdf")
-    pdf_resp_id = stable_uuid("vault-share-v3:pdf-upload")
-    if_pdf_ok_grp = stable_uuid("vault-share-v3:if-pdf-ok")
+    file_ext_id = stable_uuid("vault-share-v31:file-ext")
+    file_name_id = stable_uuid("vault-share-v31:file-name")
+    file_name_enc_id = stable_uuid("vault-share-v31:file-name-enc")
+    if_pdf_grp = stable_uuid("vault-share-v31:if-pdf")
+    pdf_resp_id = stable_uuid("vault-share-v31:pdf-upload")
+    if_pdf_ok_grp = stable_uuid("vault-share-v31:if-pdf-ok")
 
-    # Priority 3: Single / multi images with batch_id + index + total + fail counter
-    detect_img_id = stable_uuid("vault-share-v3:detect-images")
-    if_img_grp = stable_uuid("vault-share-v3:if-images")
-    img_count_id = stable_uuid("vault-share-v3:img-count")
-    zero_num_id = stable_uuid("vault-share-v3:zero-num")
-    repeat_img_grp = stable_uuid("vault-share-v3:repeat-images")
-    repeat_img_end_id = stable_uuid("vault-share-v3:repeat-images-end")
-    convert_img_id = stable_uuid("vault-share-v3:convert-image")
-    img_resp_id = stable_uuid("vault-share-v3:img-upload")
-    if_img_fail_grp = stable_uuid("vault-share-v3:if-img-fail")
-    inc_fail_id = stable_uuid("vault-share-v3:inc-fail")
-    if_any_fail_grp = stable_uuid("vault-share-v3:if-any-fail")
+    # Priority 3: Single / multi images with internal batch_id + index + total + fail counter
+    detect_img_id = stable_uuid("vault-share-v31:detect-images")
+    if_img_grp = stable_uuid("vault-share-v31:if-images")
+    batch_date_id = stable_uuid("vault-share-v31:batch-date")
+    batch_id_uuid = stable_uuid("vault-share-v31:batch-id")
+    img_count_id = stable_uuid("vault-share-v31:img-count")
+    zero_num_id = stable_uuid("vault-share-v31:zero-num")
+    repeat_img_grp = stable_uuid("vault-share-v31:repeat-images")
+    repeat_img_end_id = stable_uuid("vault-share-v31:repeat-images-end")
+    convert_img_id = stable_uuid("vault-share-v31:convert-image")
+    img_resp_id = stable_uuid("vault-share-v31:img-upload")
+    if_img_fail_grp = stable_uuid("vault-share-v31:if-img-fail")
+    inc_fail_id = stable_uuid("vault-share-v31:inc-fail")
+    if_any_fail_grp = stable_uuid("vault-share-v31:if-any-fail")
 
     # Priority 4: Plain text / clip fallback
-    clip_note_id = stable_uuid("vault-share-v3:clip-combined-note")
-    clip_resp_id = stable_uuid("vault-share-v3:clip-upload")
-    if_clip_ok_grp = stable_uuid("vault-share-v3:if-clip-ok")
+    clip_note_id = stable_uuid("vault-share-v31:clip-combined-note")
+    clip_resp_id = stable_uuid("vault-share-v31:clip-upload")
+    if_clip_ok_grp = stable_uuid("vault-share-v31:if-clip-ok")
 
     actions: list[dict] = [
         token_text_action(token_id),
         if_start(if_has_input_grp, ext_input_attachment(), 100),
-        *ctx_actions,
-        # Voice comment with short-pause auto-stop
+        *app_actions,
+        # Voice comment first (0ms delay before speaking; auto-ends on short pause)
         action(
             "is.workflow.actions.dictatetext",
             {
@@ -431,6 +451,7 @@ def build_vault_share() -> dict:
             },
         ),
         url_encode_action(comment_enc_id, "编码附言", comment_id, "语音附言"),
+        *gps_actions,
         # --- Priority 1: URL / Webpage ---
         action(
             "is.workflow.actions.detect.link",
@@ -494,9 +515,10 @@ def build_vault_share() -> dict:
                         ("page_title", out_token(page_title_id, "网页标题")),
                         ("page_text", out_token(page_text_id, "网页正文")),
                         ("source", token_string("ios-share")),
-                        ("source_app", out_token(ctx["app"], "来源App")),
-                        ("focus_mode", out_token(ctx["focus"], "专注模式")),
-                        ("captured_at", out_token(ctx["iso"], "采集时间")),
+                        ("source_app", out_token(app_ids["app"], "来源App")),
+                        ("lat", out_token(gps["lat"], "纬度")),
+                        ("lng", out_token(gps["lng"], "经度")),
+                        ("location", out_token(gps["loc_name"], "地点名称")),
                     ]
                 ),
             },
@@ -561,11 +583,13 @@ def build_vault_share() -> dict:
                         "&comment=",
                         out_ref(comment_enc_id, "编码附言"),
                         "&source_app=",
-                        out_ref(ctx["app_enc"], "编码来源App"),
-                        "&focus_mode=",
-                        out_ref(ctx["focus_enc"], "编码专注模式"),
-                        "&captured_at=",
-                        out_ref(ctx["iso_enc"], "编码时间"),
+                        out_ref(app_ids["app_enc"], "编码来源App"),
+                        "&lat=",
+                        out_ref(gps["lat"], "纬度"),
+                        "&lng=",
+                        out_ref(gps["lng"], "经度"),
+                        "&location=",
+                        out_ref(gps["loc_name_enc"], "编码地点名称"),
                     ]
                 ),
                 "WFHTTPMethod": "POST",
@@ -602,7 +626,7 @@ def build_vault_share() -> dict:
             },
         ),
         if_end(if_pdf_ok_grp),
-        # --- Priority 3: Pure Images (Single or Multi with batch_id + failure count) ---
+        # --- Priority 3: Pure Images (Single or Multi with internal batch_id + failure count) ---
         if_otherwise(if_pdf_grp),
         action(
             "is.workflow.actions.detect.images",
@@ -613,6 +637,15 @@ def build_vault_share() -> dict:
             },
         ),
         if_start(if_img_grp, out_attachment(detect_img_id, "分享图片"), 100),
+        action(
+            "is.workflow.actions.date",
+            {
+                "UUID": batch_date_id,
+                "CustomOutputName": "当前日期",
+                "WFDateActionMode": "Current Date",
+            },
+        ),
+        format_date_action(batch_id_uuid, "批次号", batch_date_id, "yyyyMMddHHmmss"),
         action(
             "is.workflow.actions.count",
             {
@@ -658,7 +691,7 @@ def build_vault_share() -> dict:
                 "WFURL": concat_token(
                     [
                         "https://445201314.xyz/capture?type=screenshot&source=ios-share&batch_id=",
-                        out_ref(ctx["batch"], "批次号"),
+                        out_ref(batch_id_uuid, "批次号"),
                         "&index=",
                         var_ref("Repeat Index"),
                         "&total=",
@@ -666,11 +699,13 @@ def build_vault_share() -> dict:
                         "&comment=",
                         out_ref(comment_enc_id, "编码附言"),
                         "&source_app=",
-                        out_ref(ctx["app_enc"], "编码来源App"),
-                        "&focus_mode=",
-                        out_ref(ctx["focus_enc"], "编码专注模式"),
-                        "&captured_at=",
-                        out_ref(ctx["iso_enc"], "编码时间"),
+                        out_ref(app_ids["app_enc"], "编码来源App"),
+                        "&lat=",
+                        out_ref(gps["lat"], "纬度"),
+                        "&lng=",
+                        out_ref(gps["lng"], "经度"),
+                        "&location=",
+                        out_ref(gps["loc_name_enc"], "编码地点名称"),
                     ]
                 ),
                 "WFHTTPMethod": "POST",
@@ -685,7 +720,6 @@ def build_vault_share() -> dict:
                 "WFRequestVariable": out_attachment(convert_img_id, "压缩图片"),
             },
         ),
-        # Count per-image failures (101 = does not have any value)
         if_start(if_img_fail_grp, out_attachment(img_resp_id, "图片上传结果"), 101),
         action(
             "is.workflow.actions.math",
@@ -718,7 +752,7 @@ def build_vault_share() -> dict:
                         " 张图片，其中 ",
                         var_ref("FailCount"),
                         " 张失败（批次 ",
-                        out_ref(ctx["batch"], "批次号"),
+                        out_ref(batch_id_uuid, "批次号"),
                         "）",
                     ]
                 ),
@@ -736,7 +770,7 @@ def build_vault_share() -> dict:
                         "已压缩上传 ",
                         out_ref(img_count_id, "图片总数"),
                         " 张图片（批次 ",
-                        out_ref(ctx["batch"], "批次号"),
+                        out_ref(batch_id_uuid, "批次号"),
                         "），AI 整理完推送提醒",
                     ]
                 ),
@@ -778,9 +812,10 @@ def build_vault_share() -> dict:
                         ("note", out_token(clip_note_id, "文本整理内容")),
                         ("comment", out_token(comment_id, "语音附言")),
                         ("source", token_string("ios-share")),
-                        ("source_app", out_token(ctx["app"], "来源App")),
-                        ("focus_mode", out_token(ctx["focus"], "专注模式")),
-                        ("captured_at", out_token(ctx["iso"], "采集时间")),
+                        ("source_app", out_token(app_ids["app"], "来源App")),
+                        ("lat", out_token(gps["lat"], "纬度")),
+                        ("lng", out_token(gps["lng"], "经度")),
+                        ("location", out_token(gps["loc_name"], "地点名称")),
                     ]
                 ),
             },
@@ -848,18 +883,23 @@ def build_vault_share() -> dict:
 
 
 def build_vault_screenshot() -> dict:
-    """截屏一键归档 v3: instant screenshot (or shared image) + silent metadata + JPEG 80% + Camera Roll fallback."""
-    token_id = stable_uuid("vault-screenshot-v3:token")
-    ctx_actions, ctx = build_silent_context_actions("vault-screenshot-v3")
-    if_shared_grp = stable_uuid("vault-screenshot-v3:if-shared")
-    shot_id = stable_uuid("vault-screenshot-v3:takescreenshot")
-    convert_id = stable_uuid("vault-screenshot-v3:convert-jpeg")
-    resp_id = stable_uuid("vault-screenshot-v3:downloadurl")
-    if_ok_grp = stable_uuid("vault-screenshot-v3:if-ok")
+    """截屏一键归档 v3.1:
+    Captures source_app + screenshot FIRST (0ms delay), then fetches GPS + compresses JPEG 80% + uploads.
+    No captured_at or focus_mode.
+    """
+    token_id = stable_uuid("vault-screenshot-v31:token")
+    app_actions, app_ids = build_app_actions("vault-screenshot-v31")
+    if_shared_grp = stable_uuid("vault-screenshot-v31:if-shared")
+    shot_id = stable_uuid("vault-screenshot-v31:takescreenshot")
+    gps_actions, gps = build_gps_actions("vault-screenshot-v31")
+    convert_id = stable_uuid("vault-screenshot-v31:convert-jpeg")
+    resp_id = stable_uuid("vault-screenshot-v31:downloadurl")
+    if_ok_grp = stable_uuid("vault-screenshot-v31:if-ok")
 
     actions: list[dict] = [
         token_text_action(token_id),
-        *ctx_actions,
+        *app_actions,
+        # Capture screenshot BEFORE GPS lock so the exact screen frame is never missed
         if_start(if_shared_grp, ext_input_attachment(), 100),
         action(
             "is.workflow.actions.setvariable",
@@ -884,6 +924,7 @@ def build_vault_screenshot() -> dict:
             },
         ),
         if_end(if_shared_grp),
+        *gps_actions,
         action(
             "is.workflow.actions.image.convert",
             {
@@ -903,11 +944,13 @@ def build_vault_screenshot() -> dict:
                 "WFURL": concat_token(
                     [
                         "https://445201314.xyz/capture?type=screenshot&source=ios-screenshot&source_app=",
-                        out_ref(ctx["app_enc"], "编码来源App"),
-                        "&focus_mode=",
-                        out_ref(ctx["focus_enc"], "编码专注模式"),
-                        "&captured_at=",
-                        out_ref(ctx["iso_enc"], "编码时间"),
+                        out_ref(app_ids["app_enc"], "编码来源App"),
+                        "&lat=",
+                        out_ref(gps["lat"], "纬度"),
+                        "&lng=",
+                        out_ref(gps["lng"], "经度"),
+                        "&location=",
+                        out_ref(gps["loc_name_enc"], "编码地点名称"),
                     ]
                 ),
                 "WFHTTPMethod": "POST",
@@ -962,34 +1005,36 @@ def build_vault_screenshot() -> dict:
 
 
 def build_vault_voice() -> dict:
-    """知识库语音助手 v3:
-      1. 一键语音速记（听写文本，短暂停顿自动结束 + 失败复制剪贴板）
-      2. 长语音录音归档（直接录 .m4a 音频上传云端转写 + 失败存 iCloud 文件）
-      3. 快捷问知识库（听写提问 + 静音防社死音量检测 + 显示结果）
+    """知识库语音助手 v3.1:
+      1. 一键语音速记（听写文本，短暂停顿自动结束 + GPS 定位 + 失败复制剪贴板）
+      2. 长语音录音归档（直接录 .m4a 音频 + GPS 定位 + 失败存 iCloud 文件）
+      3. 快捷问知识库（即时听写提问，跳过 GPS 不拖慢问答 + 静音防社死音量检测 + 显示结果）
     """
-    token_id = stable_uuid("vault-voice-v3:token")
-    ctx_actions, ctx = build_silent_context_actions("vault-voice-v3")
-    menu_grp = stable_uuid("vault-voice-v3:menu")
+    token_id = stable_uuid("vault-voice-v31:token")
+    app_actions, app_ids = build_app_actions("vault-voice-v31")
+    menu_grp = stable_uuid("vault-voice-v31:menu")
 
-    # Mode 1: Fast dictation note
-    note_dictate_id = stable_uuid("vault-voice-v3:note-dictate")
-    note_if_text_grp = stable_uuid("vault-voice-v3:note-if-text")
-    note_resp_id = stable_uuid("vault-voice-v3:note-resp")
-    note_if_ok_grp = stable_uuid("vault-voice-v3:note-if-ok")
+    # Mode 1: Fast dictation note (GPS collected AFTER dictation so speaking starts instantly)
+    note_dictate_id = stable_uuid("vault-voice-v31:note-dictate")
+    note_if_text_grp = stable_uuid("vault-voice-v31:note-if-text")
+    note_gps_actions, note_gps = build_gps_actions("vault-voice-v31-note")
+    note_resp_id = stable_uuid("vault-voice-v31:note-resp")
+    note_if_ok_grp = stable_uuid("vault-voice-v31:note-if-ok")
 
-    # Mode 2: Long audio recording (.m4a file upload)
-    rec_id = stable_uuid("vault-voice-v3:record-audio")
-    rec_if_audio_grp = stable_uuid("vault-voice-v3:rec-if-audio")
-    rec_resp_id = stable_uuid("vault-voice-v3:rec-resp")
-    rec_if_ok_grp = stable_uuid("vault-voice-v3:rec-if-ok")
+    # Mode 2: Long audio recording (.m4a file upload + GPS collected AFTER recording)
+    rec_id = stable_uuid("vault-voice-v31:record-audio")
+    rec_if_audio_grp = stable_uuid("vault-voice-v31:rec-if-audio")
+    rec_gps_actions, rec_gps = build_gps_actions("vault-voice-v31-audio")
+    rec_resp_id = stable_uuid("vault-voice-v31:rec-resp")
+    rec_if_ok_grp = stable_uuid("vault-voice-v31:rec-if-ok")
 
-    # Mode 3: Ask vault
-    ask_dictate_id = stable_uuid("vault-voice-v3:ask-dictate")
-    ask_if_text_grp = stable_uuid("vault-voice-v3:ask-if-text")
-    ask_resp_id = stable_uuid("vault-voice-v3:ask-resp")
-    ask_if_ok_grp = stable_uuid("vault-voice-v3:ask-if-ok")
-    vol_id = stable_uuid("vault-voice-v3:volume")
-    vol_if_grp = stable_uuid("vault-voice-v3:if-volume")
+    # Mode 3: Ask vault (no GPS wait)
+    ask_dictate_id = stable_uuid("vault-voice-v31:ask-dictate")
+    ask_if_text_grp = stable_uuid("vault-voice-v31:ask-if-text")
+    ask_resp_id = stable_uuid("vault-voice-v31:ask-resp")
+    ask_if_ok_grp = stable_uuid("vault-voice-v31:ask-if-ok")
+    vol_id = stable_uuid("vault-voice-v31:volume")
+    vol_if_grp = stable_uuid("vault-voice-v31:if-volume")
 
     menu_note = "一键语音速记（听写）"
     menu_audio = "长语音录音归档（音频）"
@@ -997,7 +1042,7 @@ def build_vault_voice() -> dict:
 
     actions: list[dict] = [
         token_text_action(token_id),
-        *ctx_actions,
+        *app_actions,
         menu_start(menu_grp, "个人知识库语音助手", [menu_note, menu_audio, menu_ask]),
         # --- Case 1: 一键语音速记（听写） ---
         menu_case(menu_grp, menu_note),
@@ -1011,6 +1056,7 @@ def build_vault_voice() -> dict:
             },
         ),
         if_start(note_if_text_grp, out_attachment(note_dictate_id, "速记内容"), 100),
+        *note_gps_actions,
         action(
             "is.workflow.actions.downloadurl",
             {
@@ -1031,9 +1077,10 @@ def build_vault_voice() -> dict:
                         ("type", token_string("note")),
                         ("note", out_token(note_dictate_id, "速记内容")),
                         ("source", token_string("ios-voice")),
-                        ("source_app", out_token(ctx["app"], "来源App")),
-                        ("focus_mode", out_token(ctx["focus"], "专注模式")),
-                        ("captured_at", out_token(ctx["iso"], "采集时间")),
+                        ("source_app", out_token(app_ids["app"], "来源App")),
+                        ("lat", out_token(note_gps["lat"], "纬度")),
+                        ("lng", out_token(note_gps["lng"], "经度")),
+                        ("location", out_token(note_gps["loc_name"], "地点名称")),
                     ]
                 ),
             },
@@ -1078,6 +1125,7 @@ def build_vault_voice() -> dict:
             },
         ),
         if_start(rec_if_audio_grp, out_attachment(rec_id, "录音文件"), 100),
+        *rec_gps_actions,
         action(
             "is.workflow.actions.downloadurl",
             {
@@ -1086,11 +1134,13 @@ def build_vault_voice() -> dict:
                 "WFURL": concat_token(
                     [
                         "https://445201314.xyz/capture?type=audio&source=ios-audio&source_app=",
-                        out_ref(ctx["app_enc"], "编码来源App"),
-                        "&focus_mode=",
-                        out_ref(ctx["focus_enc"], "编码专注模式"),
-                        "&captured_at=",
-                        out_ref(ctx["iso_enc"], "编码时间"),
+                        out_ref(app_ids["app_enc"], "编码来源App"),
+                        "&lat=",
+                        out_ref(rec_gps["lat"], "纬度"),
+                        "&lng=",
+                        out_ref(rec_gps["lng"], "经度"),
+                        "&location=",
+                        out_ref(rec_gps["loc_name_enc"], "编码地点名称"),
                     ]
                 ),
                 "WFHTTPMethod": "POST",
@@ -1273,6 +1323,9 @@ def validate_workflow(filename: str, wf: dict) -> None:
         params = act["WFWorkflowActionParameters"]
         check_refs(params)
 
+        assert aid != "is.workflow.actions.dnd.getfocus", (
+            f"{filename}: focus mode should not be collected"
+        )
         if aid == "is.workflow.actions.setvariable":
             defined_vars.add(params["WFVariableName"])
         if aid == "is.workflow.actions.count":
