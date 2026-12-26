@@ -6,7 +6,7 @@ on:
       release_tag:
         description: "GitHub Release tag"
         required: false
-        default: "v3.3.0"
+        default: "v3.4.0"
   push:
     branches:
       - main
@@ -61,7 +61,7 @@ jobs:
         if: steps.sign.outputs.signed == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
-          RELEASE_TAG: ${{ inputs.release_tag || 'v3.3.0' }}
+          RELEASE_TAG: ${{ inputs.release_tag || 'v3.4.0' }}
         run: |
           if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
             gh release upload "$RELEASE_TAG" \
@@ -82,7 +82,7 @@ jobs:
         if: steps.sign.outputs.signed != 'true'
         env:
           GH_TOKEN: ${{ github.token }}
-          UNSIGNED_TAG: v3.3.0-unsigned
+          UNSIGNED_TAG: v3.4.0-unsigned
         run: |
           if gh release view "$UNSIGNED_TAG" >/dev/null 2>&1; then
             gh release upload "$UNSIGNED_TAG" \

@@ -1,14 +1,12 @@
 #!/usr/bin/env python3
-"""Generate 3 upgraded (v3.2) keyless iOS 17/18 .shortcut binary plist files:
+"""Generate 3 upgraded (v3.4) keyless iOS 17/18/26 .shortcut binary plist files:
 
-1. vault-share.shortcut      (万能分享归档: silent one-tap send OR short-pause voice comment, empty comment always valid, URL-first priority + Safari page_text, direct PDF upload, multi-image batch_id/index/total + failure counter, safe empty guards on source_app/GPS/comment)
+1. vault-share.shortcut      (万能分享归档: direct short-pause voice dictation, empty comment always valid, URL-first + Safari page_text, direct PDF upload, multi-image batch_id/index/total + fail counter, safe source_app/GPS)
 2. vault-screenshot.shortcut (截屏一键归档: 100% silent instant screenshot or shared image + JPEG 80% compression + safe source_app/GPS + Camera Roll fallback)
-3. vault-voice.shortcut      (知识库语音助手: 3-mode voice hub — fast dictation note, long audio file recording (.m4a), and mute-safe Ask Vault + safe source_app/GPS + anti-loss fallback)
+3. vault-voice.shortcut      (知识库语音助手: 3-mode voice hub — fast dictation note, long audio recording (.m4a), and mute-safe Ask Vault + safe source_app/GPS + anti-loss fallback)
 
-Timestamps are determined server-side upon ingestion (no captured_at or focus_mode).
-All shortcuts use native Apple WFWorkflowImportQuestions so the user pastes
-their personal knowledge vault Token once on import, with zero real secrets
-stored anywhere in the repository or generated files.
+All `If` conditionals only evaluate pure Text, pure Number (count/volume), or ExtensionInput —
+never raw App/Location/Image/Audio/GenericFile objects — ensuring full compatibility with iOS 18/26 Shortcuts.
 """
 
 from __future__ import annotations
@@ -159,6 +157,18 @@ def empty_text_action(empty_uuid: str) -> dict:
     )
 
 
+def to_text_action(uuid_str: str, output_name: str, src_uuid: str, src_name: str) -> dict:
+    """Coerce any action output to a plain WFStringContentItem so conditionals always accept 100/101."""
+    return action(
+        "is.workflow.actions.gettext",
+        {
+            "UUID": uuid_str,
+            "CustomOutputName": output_name,
+            "WFTextActionText": out_token(src_uuid, src_name),
+        },
+    )
+
+
 def bearer_header(token_uuid: str) -> tuple[str, dict]:
     return ("Authorization", concat_token(["Bearer ", out_ref(token_uuid, "Token")]))
 
@@ -283,7 +293,7 @@ def safe_url_encode_into_var(
     dest_var: str,
     empty_uuid: str,
 ) -> list[dict]:
-    """Safely URL-encode src into dest_var; never invokes urlencode on empty input."""
+    """Safely URL-encode a pure Text input into dest_var; never invokes urlencode on empty input."""
     if_grp = stable_uuid(f"{prefix}:if-nonempty")
     enc_id = stable_uuid(f"{prefix}:urlencode")
     return [
@@ -317,8 +327,9 @@ def safe_url_encode_into_var(
 
 
 def build_app_actions(prefix: str, empty_uuid: str) -> tuple[list[dict], str, str]:
-    """Capture current active app (instant, 0ms) + safe URL-encoded variable."""
+    """Capture current active app, coerce to plain Text (required by iOS 18/26 If), and URL-encode safely."""
     app_id = stable_uuid(f"{prefix}:current-app")
+    app_text_id = stable_uuid(f"{prefix}:current-app-text")
     enc_var = "EncodedSourceApp"
     acts = [
         action(
@@ -328,15 +339,16 @@ def build_app_actions(prefix: str, empty_uuid: str) -> tuple[list[dict], str, st
                 "CustomOutputName": "来源App",
             },
         ),
+        to_text_action(app_text_id, "来源App文本", app_id, "来源App"),
         *safe_url_encode_into_var(
             f"{prefix}:enc-app",
-            out_attachment(app_id, "来源App"),
-            out_token(app_id, "来源App"),
+            out_attachment(app_text_id, "来源App文本"),
+            out_token(app_text_id, "来源App文本"),
             enc_var,
             empty_uuid,
         ),
     ]
-    return acts, app_id, enc_var
+    return acts, app_text_id, enc_var
 
 
 def build_gps_actions(
@@ -345,12 +357,14 @@ def build_gps_actions(
     *,
     var_prefix: str = "",
 ) -> tuple[list[dict], dict[str, str]]:
-    """Capture GPS lat, lng, and readable place name safely (empty fallback if GPS unavailable)."""
+    """Capture GPS lat, lng, and readable place name safely (coerced to Text before If)."""
     loc_id = stable_uuid(f"{prefix}:gps-location")
+    loc_text_id = stable_uuid(f"{prefix}:gps-location-text")
     if_loc_grp = stable_uuid(f"{prefix}:if-gps")
     lat_id = stable_uuid(f"{prefix}:gps-lat")
     lng_id = stable_uuid(f"{prefix}:gps-lng")
     name_id = stable_uuid(f"{prefix}:gps-name")
+    name_text_id = stable_uuid(f"{prefix}:gps-name-text")
 
     lat_var = f"{var_prefix}GpsLat"
     lng_var = f"{var_prefix}GpsLng"
@@ -365,7 +379,8 @@ def build_gps_actions(
                 "CustomOutputName": "当前位置",
             },
         ),
-        if_start(if_loc_grp, out_attachment(loc_id, "当前位置"), 100),
+        to_text_action(loc_text_id, "位置文本", loc_id, "当前位置"),
+        if_start(if_loc_grp, out_attachment(loc_text_id, "位置文本"), 100),
         action(
             "is.workflow.actions.properties.locations",
             {
@@ -407,17 +422,18 @@ def build_gps_actions(
                 "WFContentItemPropertyName": "Name",
             },
         ),
+        to_text_action(name_text_id, "地点名称文本", name_id, "地点名称"),
         action(
             "is.workflow.actions.setvariable",
             {
                 "WFVariableName": name_var,
-                "WFInput": out_attachment(name_id, "地点名称"),
+                "WFInput": out_attachment(name_text_id, "地点名称文本"),
             },
         ),
         *safe_url_encode_into_var(
             f"{prefix}:enc-loc",
-            out_attachment(name_id, "地点名称"),
-            out_token(name_id, "地点名称"),
+            out_attachment(name_text_id, "地点名称文本"),
+            out_token(name_text_id, "地点名称文本"),
             name_enc_var,
             empty_uuid,
         ),
@@ -500,67 +516,74 @@ def build_workflow(
 
 
 def build_vault_share() -> dict:
-    """万能分享归档 v3.3:
-    - Starts short-pause zh-CN voice dictation directly (no menu). Empty comment is always valid and never fails.
-    - Safe empty-value guards on comment, filename, source_app, and GPS so uploads never stall or prompt.
+    """万能分享归档 v3.4:
+    - Direct short-pause zh-CN voice dictation (no menu). Empty comment is always valid and never fails.
+    - Every conditional evaluates pure Text, pure Number (count), or ExtensionInput (zero iOS 18/26 coercion errors).
     - Priority: URL (+ Safari page_title/page_text) -> PDF direct upload -> Single/Multi images (JPEG 80% + batch_id/index/total + failure count) -> Plain text clip.
     """
-    token_id = stable_uuid("vault-share-v33:token")
-    empty_id = stable_uuid("vault-share-v33:empty")
-    if_has_input_grp = stable_uuid("vault-share-v33:if-has-input")
+    token_id = stable_uuid("vault-share-v34:token")
+    empty_id = stable_uuid("vault-share-v34:empty")
+    if_has_input_grp = stable_uuid("vault-share-v34:if-has-input")
 
-    app_actions, app_id, app_enc_var = build_app_actions("vault-share-v33", empty_id)
+    app_actions, app_text_id, app_enc_var = build_app_actions("vault-share-v34", empty_id)
+    comment_dictate_id = stable_uuid("vault-share-v34:dictate-comment")
+    comment_text_id = stable_uuid("vault-share-v34:comment-text")
 
-    comment_dictate_id = stable_uuid("vault-share-v33:dictate-comment")
-
-    gps_actions, gps = build_gps_actions("vault-share-v33", empty_id)
+    gps_actions, gps = build_gps_actions("vault-share-v34", empty_id)
 
     # Priority 1: URL + Safari rendered page contents
-    detect_url_id = stable_uuid("vault-share-v33:detect-url")
-    if_url_grp = stable_uuid("vault-share-v33:if-url")
-    page_title_id = stable_uuid("vault-share-v33:safari-title")
-    page_text_id = stable_uuid("vault-share-v33:safari-contents")
-    if_url_comment_grp = stable_uuid("vault-share-v33:if-url-comment")
-    url_note_with_comment_id = stable_uuid("vault-share-v33:url-note-with-comment")
-    url_note_plain_id = stable_uuid("vault-share-v33:url-note-plain")
-    url_resp_id = stable_uuid("vault-share-v33:url-upload")
-    if_url_ok_grp = stable_uuid("vault-share-v33:if-url-ok")
+    detect_url_id = stable_uuid("vault-share-v34:detect-url")
+    url_text_id = stable_uuid("vault-share-v34:url-text")
+    if_url_grp = stable_uuid("vault-share-v34:if-url")
+    page_title_id = stable_uuid("vault-share-v34:safari-title")
+    page_text_id = stable_uuid("vault-share-v34:safari-contents")
+    if_url_comment_grp = stable_uuid("vault-share-v34:if-url-comment")
+    url_note_with_comment_id = stable_uuid("vault-share-v34:url-note-with-comment")
+    url_note_plain_id = stable_uuid("vault-share-v34:url-note-plain")
+    url_resp_id = stable_uuid("vault-share-v34:url-upload")
+    url_resp_text_id = stable_uuid("vault-share-v34:url-upload-text")
+    if_url_ok_grp = stable_uuid("vault-share-v34:if-url-ok")
 
     # Priority 2: PDF direct upload
-    file_ext_id = stable_uuid("vault-share-v33:file-ext")
-    file_name_id = stable_uuid("vault-share-v33:file-name")
-    if_pdf_grp = stable_uuid("vault-share-v33:if-pdf")
-    pdf_resp_id = stable_uuid("vault-share-v33:pdf-upload")
-    if_pdf_ok_grp = stable_uuid("vault-share-v33:if-pdf-ok")
+    file_ext_id = stable_uuid("vault-share-v34:file-ext")
+    file_ext_text_id = stable_uuid("vault-share-v34:file-ext-text")
+    file_name_id = stable_uuid("vault-share-v34:file-name")
+    file_name_text_id = stable_uuid("vault-share-v34:file-name-text")
+    if_pdf_grp = stable_uuid("vault-share-v34:if-pdf")
+    pdf_resp_id = stable_uuid("vault-share-v34:pdf-upload")
+    pdf_resp_text_id = stable_uuid("vault-share-v34:pdf-upload-text")
+    if_pdf_ok_grp = stable_uuid("vault-share-v34:if-pdf-ok")
 
-    # Priority 3: Pure images (single or multi with internal batch_id + failure count)
-    detect_img_id = stable_uuid("vault-share-v33:detect-images")
-    if_img_grp = stable_uuid("vault-share-v33:if-images")
-    batch_date_id = stable_uuid("vault-share-v33:batch-date")
-    batch_id_uuid = stable_uuid("vault-share-v33:batch-id")
-    img_count_id = stable_uuid("vault-share-v33:img-count")
-    zero_num_id = stable_uuid("vault-share-v33:zero-num")
-    repeat_img_grp = stable_uuid("vault-share-v33:repeat-images")
-    repeat_img_end_id = stable_uuid("vault-share-v33:repeat-images-end")
-    convert_img_id = stable_uuid("vault-share-v33:convert-image")
-    img_resp_id = stable_uuid("vault-share-v33:img-upload")
-    if_img_fail_grp = stable_uuid("vault-share-v33:if-img-fail")
-    inc_fail_id = stable_uuid("vault-share-v33:inc-fail")
-    if_any_fail_grp = stable_uuid("vault-share-v33:if-any-fail")
+    # Priority 3: Pure images (tested via Count > 0 instead of Image object existence)
+    detect_img_id = stable_uuid("vault-share-v34:detect-images")
+    img_count_id = stable_uuid("vault-share-v34:img-count")
+    if_img_grp = stable_uuid("vault-share-v34:if-images")
+    batch_date_id = stable_uuid("vault-share-v34:batch-date")
+    batch_id_uuid = stable_uuid("vault-share-v34:batch-id")
+    zero_num_id = stable_uuid("vault-share-v34:zero-num")
+    repeat_img_grp = stable_uuid("vault-share-v34:repeat-images")
+    repeat_img_end_id = stable_uuid("vault-share-v34:repeat-images-end")
+    convert_img_id = stable_uuid("vault-share-v34:convert-image")
+    img_resp_id = stable_uuid("vault-share-v34:img-upload")
+    img_resp_text_id = stable_uuid("vault-share-v34:img-upload-text")
+    if_img_fail_grp = stable_uuid("vault-share-v34:if-img-fail")
+    inc_fail_id = stable_uuid("vault-share-v34:inc-fail")
+    if_any_fail_grp = stable_uuid("vault-share-v34:if-any-fail")
 
     # Priority 4: Plain text / clip fallback
-    if_clip_comment_grp = stable_uuid("vault-share-v33:if-clip-comment")
-    clip_note_with_comment_id = stable_uuid("vault-share-v33:clip-note-with-comment")
-    clip_note_plain_id = stable_uuid("vault-share-v33:clip-note-plain")
-    clip_resp_id = stable_uuid("vault-share-v33:clip-upload")
-    if_clip_ok_grp = stable_uuid("vault-share-v33:if-clip-ok")
+    if_clip_comment_grp = stable_uuid("vault-share-v34:if-clip-comment")
+    clip_note_with_comment_id = stable_uuid("vault-share-v34:clip-note-with-comment")
+    clip_note_plain_id = stable_uuid("vault-share-v34:clip-note-plain")
+    clip_resp_id = stable_uuid("vault-share-v34:clip-upload")
+    clip_resp_text_id = stable_uuid("vault-share-v34:clip-upload-text")
+    if_clip_ok_grp = stable_uuid("vault-share-v34:if-clip-ok")
 
     actions: list[dict] = [
         token_text_action(token_id),
         empty_text_action(empty_id),
         if_start(if_has_input_grp, ext_input_attachment(), 100),
         *app_actions,
-        # Start voice dictation directly; empty result is safely allowed and never treated as invalid
+        # Direct voice dictation; empty result is safely allowed and never treated as invalid
         action(
             "is.workflow.actions.dictatetext",
             {
@@ -570,17 +593,11 @@ def build_vault_share() -> dict:
                 "WFDictateTextStopListening": "After Short Pause",
             },
         ),
-        action(
-            "is.workflow.actions.setvariable",
-            {
-                "WFVariableName": "CommentText",
-                "WFInput": out_attachment(comment_dictate_id, "语音附言"),
-            },
-        ),
+        to_text_action(comment_text_id, "附言文本", comment_dictate_id, "语音附言"),
         *safe_url_encode_into_var(
-            "vault-share-v33:enc-comment",
-            var_attachment("CommentText"),
-            var_token("CommentText"),
+            "vault-share-v34:enc-comment",
+            out_attachment(comment_text_id, "附言文本"),
+            out_token(comment_text_id, "附言文本"),
             "EncodedComment",
             empty_id,
         ),
@@ -594,7 +611,8 @@ def build_vault_share() -> dict:
                 "WFInput": ext_input_attachment(),
             },
         ),
-        if_start(if_url_grp, out_attachment(detect_url_id, "提取链接"), 100),
+        to_text_action(url_text_id, "链接文本", detect_url_id, "提取链接"),
+        if_start(if_url_grp, out_attachment(url_text_id, "链接文本"), 100),
         action(
             "is.workflow.actions.properties.safariwebpage",
             {
@@ -613,14 +631,13 @@ def build_vault_share() -> dict:
                 "WFContentItemPropertyName": "Page Contents",
             },
         ),
-        # Avoid leading blank line when comment is empty
-        if_start(if_url_comment_grp, var_attachment("CommentText"), 100),
+        if_start(if_url_comment_grp, out_attachment(comment_text_id, "附言文本"), 100),
         action(
             "is.workflow.actions.gettext",
             {
                 "UUID": url_note_with_comment_id,
                 "CustomOutputName": "带附言链接",
-                "WFTextActionText": concat_token([var_ref("CommentText"), "\n", ext_input_ref()]),
+                "WFTextActionText": concat_token([out_ref(comment_text_id, "附言文本"), "\n", ext_input_ref()]),
             },
         ),
         action(
@@ -667,12 +684,12 @@ def build_vault_share() -> dict:
                         ("type", token_string("note")),
                         ("kind", token_string("url")),
                         ("note", var_token("UrlNoteBody")),
-                        ("url", out_token(detect_url_id, "提取链接")),
-                        ("comment", var_token("CommentText")),
+                        ("url", out_token(url_text_id, "链接文本")),
+                        ("comment", out_token(comment_text_id, "附言文本")),
                         ("page_title", out_token(page_title_id, "网页标题")),
                         ("page_text", out_token(page_text_id, "网页正文")),
                         ("source", token_string("ios-share")),
-                        ("source_app", out_token(app_id, "来源App")),
+                        ("source_app", out_token(app_text_id, "来源App文本")),
                         ("lat", var_token(gps["lat_var"])),
                         ("lng", var_token(gps["lng_var"])),
                         ("location", var_token(gps["name_var"])),
@@ -680,7 +697,8 @@ def build_vault_share() -> dict:
                 ),
             },
         ),
-        if_start(if_url_ok_grp, out_attachment(url_resp_id, "链接上传结果"), 100),
+        to_text_action(url_resp_text_id, "链接响应文本", url_resp_id, "链接上传结果"),
+        if_start(if_url_ok_grp, out_attachment(url_resp_text_id, "链接响应文本"), 100),
         action("is.workflow.actions.vibrate", {}),
         action(
             "is.workflow.actions.notification",
@@ -717,6 +735,7 @@ def build_vault_share() -> dict:
                 "WFContentItemPropertyName": "File Extension",
             },
         ),
+        to_text_action(file_ext_text_id, "扩展名文本", file_ext_id, "文件扩展名"),
         action(
             "is.workflow.actions.properties.files",
             {
@@ -726,14 +745,15 @@ def build_vault_share() -> dict:
                 "WFContentItemPropertyName": "Name",
             },
         ),
+        to_text_action(file_name_text_id, "文件名文本", file_name_id, "文件名"),
         *safe_url_encode_into_var(
-            "vault-share-v32:enc-filename",
-            out_attachment(file_name_id, "文件名"),
-            out_token(file_name_id, "文件名"),
+            "vault-share-v34:enc-filename",
+            out_attachment(file_name_text_id, "文件名文本"),
+            out_token(file_name_text_id, "文件名文本"),
             "EncodedFileName",
             empty_id,
         ),
-        if_start(if_pdf_grp, out_attachment(file_ext_id, "文件扩展名"), 4, string_value="pdf"),
+        if_start(if_pdf_grp, out_attachment(file_ext_text_id, "扩展名文本"), 4, string_value="pdf"),
         action(
             "is.workflow.actions.downloadurl",
             {
@@ -767,14 +787,15 @@ def build_vault_share() -> dict:
                 "WFRequestVariable": ext_input_attachment(),
             },
         ),
-        if_start(if_pdf_ok_grp, out_attachment(pdf_resp_id, "PDF上传结果"), 100),
+        to_text_action(pdf_resp_text_id, "PDF响应文本", pdf_resp_id, "PDF上传结果"),
+        if_start(if_pdf_ok_grp, out_attachment(pdf_resp_text_id, "PDF响应文本"), 100),
         action("is.workflow.actions.vibrate", {}),
         action(
             "is.workflow.actions.notification",
             {
                 "WFNotificationActionTitle": "PDF 已归档",
                 "WFNotificationActionBody": concat_token(
-                    ["PDF 文件「", out_ref(file_name_id, "文件名"), "」已上传至知识库解析"]
+                    ["PDF 文件「", out_ref(file_name_text_id, "文件名文本"), "」已上传至知识库解析"]
                 ),
                 "WFNotificationActionSound": True,
             },
@@ -789,7 +810,7 @@ def build_vault_share() -> dict:
             },
         ),
         if_end(if_pdf_ok_grp),
-        # --- Priority 3: Pure Images (Single or Multi with internal batch_id + failure count) ---
+        # --- Priority 3: Pure Images (Count > 0 + batch_id + failure count) ---
         if_otherwise(if_pdf_grp),
         action(
             "is.workflow.actions.detect.images",
@@ -799,16 +820,6 @@ def build_vault_share() -> dict:
                 "WFInput": ext_input_attachment(),
             },
         ),
-        if_start(if_img_grp, out_attachment(detect_img_id, "分享图片"), 100),
-        action(
-            "is.workflow.actions.date",
-            {
-                "UUID": batch_date_id,
-                "CustomOutputName": "当前日期",
-                "WFDateActionMode": "Current Date",
-            },
-        ),
-        format_date_action(batch_id_uuid, "批次号", batch_date_id, "yyyyMMddHHmmss"),
         action(
             "is.workflow.actions.count",
             {
@@ -819,6 +830,16 @@ def build_vault_share() -> dict:
                 "Input": out_attachment(detect_img_id, "分享图片"),
             },
         ),
+        if_start(if_img_grp, out_attachment(img_count_id, "图片总数"), 2, number_value="0"),
+        action(
+            "is.workflow.actions.date",
+            {
+                "UUID": batch_date_id,
+                "CustomOutputName": "当前日期",
+                "WFDateActionMode": "Current Date",
+            },
+        ),
+        format_date_action(batch_id_uuid, "批次号", batch_date_id, "yyyyMMddHHmmss"),
         action(
             "is.workflow.actions.number",
             {
@@ -883,7 +904,8 @@ def build_vault_share() -> dict:
                 "WFRequestVariable": out_attachment(convert_img_id, "压缩图片"),
             },
         ),
-        if_start(if_img_fail_grp, out_attachment(img_resp_id, "图片上传结果"), 101),
+        to_text_action(img_resp_text_id, "图片响应文本", img_resp_id, "图片上传结果"),
+        if_start(if_img_fail_grp, out_attachment(img_resp_text_id, "图片响应文本"), 101),
         action(
             "is.workflow.actions.math",
             {
@@ -943,13 +965,13 @@ def build_vault_share() -> dict:
         if_end(if_any_fail_grp),
         # --- Priority 4: Plain Text / Clip Fallback ---
         if_otherwise(if_img_grp),
-        if_start(if_clip_comment_grp, var_attachment("CommentText"), 100),
+        if_start(if_clip_comment_grp, out_attachment(comment_text_id, "附言文本"), 100),
         action(
             "is.workflow.actions.gettext",
             {
                 "UUID": clip_note_with_comment_id,
                 "CustomOutputName": "带附言文本",
-                "WFTextActionText": concat_token([var_ref("CommentText"), "\n", ext_input_ref()]),
+                "WFTextActionText": concat_token([out_ref(comment_text_id, "附言文本"), "\n", ext_input_ref()]),
             },
         ),
         action(
@@ -996,9 +1018,9 @@ def build_vault_share() -> dict:
                         ("type", token_string("note")),
                         ("kind", token_string("clip")),
                         ("note", var_token("ClipNoteBody")),
-                        ("comment", var_token("CommentText")),
+                        ("comment", out_token(comment_text_id, "附言文本")),
                         ("source", token_string("ios-share")),
-                        ("source_app", out_token(app_id, "来源App")),
+                        ("source_app", out_token(app_text_id, "来源App文本")),
                         ("lat", var_token(gps["lat_var"])),
                         ("lng", var_token(gps["lng_var"])),
                         ("location", var_token(gps["name_var"])),
@@ -1006,7 +1028,8 @@ def build_vault_share() -> dict:
                 ),
             },
         ),
-        if_start(if_clip_ok_grp, out_attachment(clip_resp_id, "文本上传结果"), 100),
+        to_text_action(clip_resp_text_id, "文本响应文本", clip_resp_id, "文本上传结果"),
+        if_start(if_clip_ok_grp, out_attachment(clip_resp_text_id, "文本响应文本"), 100),
         action("is.workflow.actions.vibrate", {}),
         action(
             "is.workflow.actions.notification",
@@ -1069,19 +1092,20 @@ def build_vault_share() -> dict:
 
 
 def build_vault_screenshot() -> dict:
-    """截屏一键归档 v3.2:
+    """截屏一键归档 v3.4:
     100% silent (zero speech, zero prompts). Captures source_app + screenshot FIRST (0ms delay),
-    then safely fetches GPS (falls back to empty if unavailable), compresses JPEG 80%, and uploads.
+    then safely fetches GPS (all coerced to Text before If), compresses JPEG 80%, and uploads.
     """
-    token_id = stable_uuid("vault-screenshot-v32:token")
-    empty_id = stable_uuid("vault-screenshot-v32:empty")
-    app_actions, _, app_enc_var = build_app_actions("vault-screenshot-v32", empty_id)
-    if_shared_grp = stable_uuid("vault-screenshot-v32:if-shared")
-    shot_id = stable_uuid("vault-screenshot-v32:takescreenshot")
-    gps_actions, gps = build_gps_actions("vault-screenshot-v32", empty_id)
-    convert_id = stable_uuid("vault-screenshot-v32:convert-jpeg")
-    resp_id = stable_uuid("vault-screenshot-v32:downloadurl")
-    if_ok_grp = stable_uuid("vault-screenshot-v32:if-ok")
+    token_id = stable_uuid("vault-screenshot-v34:token")
+    empty_id = stable_uuid("vault-screenshot-v34:empty")
+    app_actions, _, app_enc_var = build_app_actions("vault-screenshot-v34", empty_id)
+    if_shared_grp = stable_uuid("vault-screenshot-v34:if-shared")
+    shot_id = stable_uuid("vault-screenshot-v34:takescreenshot")
+    gps_actions, gps = build_gps_actions("vault-screenshot-v34", empty_id)
+    convert_id = stable_uuid("vault-screenshot-v34:convert-jpeg")
+    resp_id = stable_uuid("vault-screenshot-v34:downloadurl")
+    resp_text_id = stable_uuid("vault-screenshot-v34:downloadurl-text")
+    if_ok_grp = stable_uuid("vault-screenshot-v34:if-ok")
 
     actions: list[dict] = [
         token_text_action(token_id),
@@ -1152,7 +1176,8 @@ def build_vault_screenshot() -> dict:
                 "WFRequestVariable": out_attachment(convert_id, "压缩截屏"),
             },
         ),
-        if_start(if_ok_grp, out_attachment(resp_id, "上传结果"), 100),
+        to_text_action(resp_text_id, "上传响应文本", resp_id, "上传结果"),
+        if_start(if_ok_grp, out_attachment(resp_text_id, "上传响应文本"), 100),
         action("is.workflow.actions.vibrate", {}),
         action(
             "is.workflow.actions.notification",
@@ -1192,37 +1217,43 @@ def build_vault_screenshot() -> dict:
 
 
 def build_vault_voice() -> dict:
-    """知识库语音助手 v3.2:
+    """知识库语音助手 v3.4:
       1. 一键语音速记（听写文本 + 安全 GPS 定位 + 失败复制剪贴板）
-      2. 长语音录音归档（直接录 .m4a 音频 + 安全 GPS 定位 + 失败存 iCloud 文件）
+      2. 长语音录音归档（直接录 .m4a 音频 + count > 0 判断 + 安全 GPS 定位 + 失败存 iCloud 文件）
       3. 快捷问知识库（即时听写提问，跳过 GPS 不拖慢问答 + 静音防社死音量检测 + 显示结果）
     """
-    token_id = stable_uuid("vault-voice-v32:token")
-    empty_id = stable_uuid("vault-voice-v32:empty")
-    app_actions, app_id, app_enc_var = build_app_actions("vault-voice-v32", empty_id)
-    menu_grp = stable_uuid("vault-voice-v32:menu")
+    token_id = stable_uuid("vault-voice-v34:token")
+    empty_id = stable_uuid("vault-voice-v34:empty")
+    app_actions, app_text_id, app_enc_var = build_app_actions("vault-voice-v34", empty_id)
+    menu_grp = stable_uuid("vault-voice-v34:menu")
 
     # Mode 1: Fast dictation note
-    note_dictate_id = stable_uuid("vault-voice-v32:note-dictate")
-    note_if_text_grp = stable_uuid("vault-voice-v32:note-if-text")
-    note_gps_actions, note_gps = build_gps_actions("vault-voice-v32-note", empty_id, var_prefix="Note")
-    note_resp_id = stable_uuid("vault-voice-v32:note-resp")
-    note_if_ok_grp = stable_uuid("vault-voice-v32:note-if-ok")
+    note_dictate_id = stable_uuid("vault-voice-v34:note-dictate")
+    note_text_id = stable_uuid("vault-voice-v34:note-text")
+    note_if_text_grp = stable_uuid("vault-voice-v34:note-if-text")
+    note_gps_actions, note_gps = build_gps_actions("vault-voice-v34-note", empty_id, var_prefix="Note")
+    note_resp_id = stable_uuid("vault-voice-v34:note-resp")
+    note_resp_text_id = stable_uuid("vault-voice-v34:note-resp-text")
+    note_if_ok_grp = stable_uuid("vault-voice-v34:note-if-ok")
 
     # Mode 2: Long audio recording (.m4a file upload)
-    rec_id = stable_uuid("vault-voice-v32:record-audio")
-    rec_if_audio_grp = stable_uuid("vault-voice-v32:rec-if-audio")
-    rec_gps_actions, rec_gps = build_gps_actions("vault-voice-v32-audio", empty_id, var_prefix="Audio")
-    rec_resp_id = stable_uuid("vault-voice-v32:rec-resp")
-    rec_if_ok_grp = stable_uuid("vault-voice-v32:rec-if-ok")
+    rec_id = stable_uuid("vault-voice-v34:record-audio")
+    rec_count_id = stable_uuid("vault-voice-v34:rec-count")
+    rec_if_audio_grp = stable_uuid("vault-voice-v34:rec-if-audio")
+    rec_gps_actions, rec_gps = build_gps_actions("vault-voice-v34-audio", empty_id, var_prefix="Audio")
+    rec_resp_id = stable_uuid("vault-voice-v34:rec-resp")
+    rec_resp_text_id = stable_uuid("vault-voice-v34:rec-resp-text")
+    rec_if_ok_grp = stable_uuid("vault-voice-v34:rec-if-ok")
 
     # Mode 3: Ask vault (no GPS wait)
-    ask_dictate_id = stable_uuid("vault-voice-v32:ask-dictate")
-    ask_if_text_grp = stable_uuid("vault-voice-v32:ask-if-text")
-    ask_resp_id = stable_uuid("vault-voice-v32:ask-resp")
-    ask_if_ok_grp = stable_uuid("vault-voice-v32:ask-if-ok")
-    vol_id = stable_uuid("vault-voice-v32:volume")
-    vol_if_grp = stable_uuid("vault-voice-v32:if-volume")
+    ask_dictate_id = stable_uuid("vault-voice-v34:ask-dictate")
+    ask_text_id = stable_uuid("vault-voice-v34:ask-text")
+    ask_if_text_grp = stable_uuid("vault-voice-v34:ask-if-text")
+    ask_resp_id = stable_uuid("vault-voice-v34:ask-resp")
+    ask_resp_text_id = stable_uuid("vault-voice-v34:ask-resp-text")
+    ask_if_ok_grp = stable_uuid("vault-voice-v34:ask-if-ok")
+    vol_id = stable_uuid("vault-voice-v34:volume")
+    vol_if_grp = stable_uuid("vault-voice-v34:if-volume")
 
     menu_note = "一键语音速记（听写）"
     menu_audio = "长语音录音归档（音频）"
@@ -1244,7 +1275,8 @@ def build_vault_voice() -> dict:
                 "WFDictateTextStopListening": "After Short Pause",
             },
         ),
-        if_start(note_if_text_grp, out_attachment(note_dictate_id, "速记内容"), 100),
+        to_text_action(note_text_id, "速记文本", note_dictate_id, "速记内容"),
+        if_start(note_if_text_grp, out_attachment(note_text_id, "速记文本"), 100),
         *note_gps_actions,
         action(
             "is.workflow.actions.downloadurl",
@@ -1264,9 +1296,9 @@ def build_vault_voice() -> dict:
                 "WFJSONValues": dict_field(
                     [
                         ("type", token_string("note")),
-                        ("note", out_token(note_dictate_id, "速记内容")),
+                        ("note", out_token(note_text_id, "速记文本")),
                         ("source", token_string("ios-voice")),
-                        ("source_app", out_token(app_id, "来源App")),
+                        ("source_app", out_token(app_text_id, "来源App文本")),
                         ("lat", var_token(note_gps["lat_var"])),
                         ("lng", var_token(note_gps["lng_var"])),
                         ("location", var_token(note_gps["name_var"])),
@@ -1274,7 +1306,8 @@ def build_vault_voice() -> dict:
                 ),
             },
         ),
-        if_start(note_if_ok_grp, out_attachment(note_resp_id, "速记上传结果"), 100),
+        to_text_action(note_resp_text_id, "速记响应文本", note_resp_id, "速记上传结果"),
+        if_start(note_if_ok_grp, out_attachment(note_resp_text_id, "速记响应文本"), 100),
         action("is.workflow.actions.vibrate", {}),
         action(
             "is.workflow.actions.notification",
@@ -1288,7 +1321,7 @@ def build_vault_voice() -> dict:
         action(
             "is.workflow.actions.setclipboard",
             {
-                "WFInput": out_attachment(note_dictate_id, "速记内容"),
+                "WFInput": out_attachment(note_text_id, "速记文本"),
             },
         ),
         action(
@@ -1313,7 +1346,17 @@ def build_vault_voice() -> dict:
                 "WFRecordingEnd": "On Tap",
             },
         ),
-        if_start(rec_if_audio_grp, out_attachment(rec_id, "录音文件"), 100),
+        action(
+            "is.workflow.actions.count",
+            {
+                "UUID": rec_count_id,
+                "CustomOutputName": "录音数量",
+                "WFCountType": "Items",
+                "WFInput": out_attachment(rec_id, "录音文件"),
+                "Input": out_attachment(rec_id, "录音文件"),
+            },
+        ),
+        if_start(rec_if_audio_grp, out_attachment(rec_count_id, "录音数量"), 2, number_value="0"),
         *rec_gps_actions,
         action(
             "is.workflow.actions.downloadurl",
@@ -1344,7 +1387,8 @@ def build_vault_voice() -> dict:
                 "WFRequestVariable": out_attachment(rec_id, "录音文件"),
             },
         ),
-        if_start(rec_if_ok_grp, out_attachment(rec_resp_id, "录音上传结果"), 100),
+        to_text_action(rec_resp_text_id, "录音响应文本", rec_resp_id, "录音上传结果"),
+        if_start(rec_if_ok_grp, out_attachment(rec_resp_text_id, "录音响应文本"), 100),
         action("is.workflow.actions.vibrate", {}),
         action(
             "is.workflow.actions.notification",
@@ -1384,7 +1428,8 @@ def build_vault_voice() -> dict:
                 "WFDictateTextStopListening": "After Short Pause",
             },
         ),
-        if_start(ask_if_text_grp, out_attachment(ask_dictate_id, "提问内容"), 100),
+        to_text_action(ask_text_id, "提问文本", ask_dictate_id, "提问内容"),
+        if_start(ask_if_text_grp, out_attachment(ask_text_id, "提问文本"), 100),
         action(
             "is.workflow.actions.downloadurl",
             {
@@ -1402,12 +1447,13 @@ def build_vault_voice() -> dict:
                 "WFHTTPBodyType": "JSON",
                 "WFJSONValues": dict_field(
                     [
-                        ("question", out_token(ask_dictate_id, "提问内容")),
+                        ("question", out_token(ask_text_id, "提问文本")),
                     ]
                 ),
             },
         ),
-        if_start(ask_if_ok_grp, out_attachment(ask_resp_id, "知识库回答"), 100),
+        to_text_action(ask_resp_text_id, "回答文本", ask_resp_id, "知识库回答"),
+        if_start(ask_if_ok_grp, out_attachment(ask_resp_text_id, "回答文本"), 100),
         action(
             "is.workflow.actions.getdevicedetails",
             {
@@ -1420,7 +1466,7 @@ def build_vault_voice() -> dict:
         action(
             "is.workflow.actions.speaktext",
             {
-                "WFText": out_token(ask_resp_id, "知识库回答"),
+                "WFText": out_token(ask_resp_text_id, "回答文本"),
                 "WFSpeakTextWait": False,
             },
         ),
@@ -1428,7 +1474,7 @@ def build_vault_voice() -> dict:
         action(
             "is.workflow.actions.showresult",
             {
-                "Text": out_token(ask_resp_id, "知识库回答"),
+                "Text": out_token(ask_resp_text_id, "回答文本"),
             },
         ),
         if_otherwise(ask_if_ok_grp),
@@ -1454,7 +1500,7 @@ def build_vault_voice() -> dict:
 
 
 def validate_workflow(filename: str, wf: dict) -> None:
-    """Verify structural integrity, balanced control flow, valid UUID wiring, and strict zero-secret guarantees."""
+    """Verify structural integrity, balanced control flow, valid UUID wiring, iOS 18/26 safe conditionals, and zero-secret guarantees."""
     actions = wf["WFWorkflowActions"]
     assert actions[0]["WFWorkflowActionIdentifier"] == "is.workflow.actions.gettext"
     assert actions[0]["WFWorkflowActionParameters"]["WFTextActionText"] == "", (
@@ -1469,10 +1515,19 @@ def validate_workflow(filename: str, wf: dict) -> None:
     assert q["DefaultValue"] == "", f"{filename}: import question DefaultValue must be empty"
     assert q["Text"] == TOKEN_PROMPT
 
-    seen_uuids: set[str] = set()
+    seen_uuids: dict[str, str] = {}
     defined_vars: set[str] = {"Repeat Item", "Repeat Index"}
     control_stack: list[tuple[str, str, list[str] | None, list[str]]] = []
     uses_ext_input = False
+
+    NON_SCALAR_ACTIONS = {
+        "is.workflow.actions.getcurrentapp",
+        "is.workflow.actions.getcurrentlocation",
+        "is.workflow.actions.detect.images",
+        "is.workflow.actions.detect.link",
+        "is.workflow.actions.downloadurl",
+        "is.workflow.actions.recordaudio",
+    }
 
     def check_refs(obj: object) -> None:
         nonlocal uses_ext_input
@@ -1515,6 +1570,14 @@ def validate_workflow(filename: str, wf: dict) -> None:
         assert aid != "is.workflow.actions.dnd.getfocus", (
             f"{filename}: focus mode should not be collected"
         )
+        if aid == "is.workflow.actions.conditional" and params.get("WFControlFlowMode") == 0:
+            wfinput = params.get("WFInput", {}).get("Variable", {}).get("Value", {})
+            if wfinput.get("Type") == "ActionOutput":
+                src_aid = seen_uuids[wfinput["OutputUUID"]]
+                assert src_aid not in NON_SCALAR_ACTIONS, (
+                    f"{filename}: conditional directly tests non-scalar output from {src_aid}; "
+                    "coerce to gettext or count first"
+                )
         if aid == "is.workflow.actions.setvariable":
             defined_vars.add(params["WFVariableName"])
         if aid == "is.workflow.actions.count":
@@ -1527,7 +1590,7 @@ def validate_workflow(filename: str, wf: dict) -> None:
         if "UUID" in params:
             uid = params["UUID"]
             assert uid not in seen_uuids, f"{filename}: duplicate UUID {uid}"
-            seen_uuids.add(uid)
+            seen_uuids[uid] = aid
 
         if "WFControlFlowMode" in params:
             mode = params["WFControlFlowMode"]
