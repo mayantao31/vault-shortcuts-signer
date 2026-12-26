@@ -6,7 +6,7 @@ on:
       release_tag:
         description: "GitHub Release tag"
         required: false
-        default: "v2.0.0"
+        default: "v3.0.0"
   push:
     branches:
       - main
@@ -61,7 +61,7 @@ jobs:
         if: steps.sign.outputs.signed == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
-          RELEASE_TAG: ${{ inputs.release_tag || 'v2.0.0' }}
+          RELEASE_TAG: ${{ inputs.release_tag || 'v3.0.0' }}
         run: |
           if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
             gh release upload "$RELEASE_TAG" \
@@ -75,14 +75,14 @@ jobs:
               dist/signed/vault-screenshot.shortcut \
               dist/signed/vault-voice.shortcut \
               --title "Signed Keyless iOS Shortcuts (${RELEASE_TAG})" \
-              --notes "Keyless iOS 17/18 Shortcuts (v2: vault-share, vault-screenshot, vault-voice) with verified Apple AEA1 signatures."
+              --notes "Keyless iOS 17/18 Shortcuts (v3: vault-share, vault-screenshot, vault-voice) with verified Apple AEA1 signatures."
           fi
 
       - name: Fallback - publish verified unsigned shortcuts to GitHub Release
         if: steps.sign.outputs.signed != 'true'
         env:
           GH_TOKEN: ${{ github.token }}
-          UNSIGNED_TAG: v2.0.0-unsigned
+          UNSIGNED_TAG: v3.0.0-unsigned
         run: |
           if gh release view "$UNSIGNED_TAG" >/dev/null 2>&1; then
             gh release upload "$UNSIGNED_TAG" \
@@ -96,5 +96,5 @@ jobs:
               dist/unsigned/vault-screenshot.shortcut \
               dist/unsigned/vault-voice.shortcut \
               --title "Unsigned Keyless iOS Shortcuts (${UNSIGNED_TAG})" \
-              --notes "Verified keyless binary plist .shortcut files (v2: vault-share, vault-screenshot, vault-voice). Sign locally on macOS with \`shortcuts sign --mode anyone\` or upload to https://sign.shortcuty.app/ in a browser to import on iPhone."
+              --notes "Verified keyless binary plist .shortcut files (v3: URL-first share + Safari page_text + direct PDF upload + multi-image batch_id + long audio recording + silent ISO 8601/app/focus metadata)."
           fi

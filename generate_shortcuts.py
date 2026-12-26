@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""Generate 3 upgraded keyless iOS 17/18 .shortcut binary plist files:
+"""Generate 3 upgraded (v3) keyless iOS 17/18 .shortcut binary plist files:
 
-1. vault-share.shortcut      (万能分享归档: Share Sheet for links, text, and single/multi images)
-2. vault-screenshot.shortcut (截屏一键归档: screenshot or shared image + source app + JPEG compress + fallback)
-3. vault-voice.shortcut      (语音助手: merged Voice Note + Ask Vault + anti-empty + mute-safe TTS + fallback)
+1. vault-share.shortcut      (万能分享归档: URL-first priority, Safari rendered page text, direct PDF upload, multi-image batch_id/index/total + failure counter, short-pause voice comment, silent ISO timestamp + source app + focus mode)
+2. vault-screenshot.shortcut (截屏一键归档: instant screenshot or shared image + JPEG 80% compression + silent ISO timestamp + source app + focus mode + Camera Roll fallback)
+3. vault-voice.shortcut      (知识库语音助手: 3-mode voice hub — fast dictation note, long audio file recording (.m4a), and mute-safe Ask Vault + silent metadata + anti-loss fallback)
 
 All shortcuts use native Apple WFWorkflowImportQuestions so the user pastes
 their personal knowledge vault Token once on import, with zero real secrets
@@ -47,6 +47,22 @@ def token_string(text: str, attachments: dict[int, dict] | None = None) -> dict:
     }
 
 
+def concat_token(parts: list[str | dict]) -> dict:
+    """Build a WFTextTokenString from literal strings and attachment dicts without manual offsets."""
+    text_parts: list[str] = []
+    attachments: dict[int, dict] = {}
+    offset = 0
+    for part in parts:
+        if isinstance(part, str):
+            text_parts.append(part)
+            offset += len(part)
+        else:
+            text_parts.append(OBJ)
+            attachments[offset] = part
+            offset += 1
+    return token_string("".join(text_parts), attachments or None)
+
+
 def out_ref(action_uuid: str, output_name: str) -> dict:
     return {
         "OutputName": output_name,
@@ -64,10 +80,6 @@ def var_ref(var_name: str) -> dict:
 
 def ext_input_ref() -> dict:
     return {"Type": "ExtensionInput"}
-
-
-def current_date_ref() -> dict:
-    return {"Type": "CurrentDate"}
 
 
 def attachment(inner: dict) -> dict:
@@ -131,11 +143,87 @@ def token_text_action(token_uuid: str) -> dict:
 
 
 def bearer_header(token_uuid: str) -> tuple[str, dict]:
-    prefix = "Bearer "
-    return (
-        "Authorization",
-        token_string(prefix + OBJ, {len(prefix): out_ref(token_uuid, "Token")}),
+    return ("Authorization", concat_token(["Bearer ", out_ref(token_uuid, "Token")]))
+
+
+def format_date_action(uuid_str: str, output_name: str, date_uuid: str, pattern: str) -> dict:
+    return action(
+        "is.workflow.actions.format.date",
+        {
+            "UUID": uuid_str,
+            "CustomOutputName": output_name,
+            "WFDate": out_token(date_uuid, "当前日期"),
+            "WFDateFormatStyle": "Custom",
+            "WFDateFormat": "Custom",
+            "WFDateFormatString": pattern,
+        },
     )
+
+
+def url_encode_action(uuid_str: str, output_name: str, src_uuid: str, src_name: str) -> dict:
+    return action(
+        "is.workflow.actions.urlencode",
+        {
+            "UUID": uuid_str,
+            "CustomOutputName": output_name,
+            "WFEncodeMode": "Encode",
+            "WFInput": out_token(src_uuid, src_name),
+        },
+    )
+
+
+def build_silent_context_actions(prefix: str, include_batch_id: bool = False) -> tuple[list[dict], dict[str, str]]:
+    """Collect silent, zero-popup metadata: ISO 8601 time, current app, and Focus mode."""
+    date_id = stable_uuid(f"{prefix}:date")
+    iso_id = stable_uuid(f"{prefix}:iso-time")
+    iso_enc_id = stable_uuid(f"{prefix}:iso-time-enc")
+    app_id = stable_uuid(f"{prefix}:current-app")
+    app_enc_id = stable_uuid(f"{prefix}:current-app-enc")
+    focus_id = stable_uuid(f"{prefix}:focus")
+    focus_enc_id = stable_uuid(f"{prefix}:focus-enc")
+
+    acts = [
+        action(
+            "is.workflow.actions.date",
+            {
+                "UUID": date_id,
+                "CustomOutputName": "当前日期",
+                "WFDateActionMode": "Current Date",
+            },
+        ),
+        format_date_action(iso_id, "采集时间", date_id, "yyyy-MM-dd'T'HH:mm:ssXXXXX"),
+        url_encode_action(iso_enc_id, "编码时间", iso_id, "采集时间"),
+        action(
+            "is.workflow.actions.getcurrentapp",
+            {
+                "UUID": app_id,
+                "CustomOutputName": "来源App",
+            },
+        ),
+        url_encode_action(app_enc_id, "编码来源App", app_id, "来源App"),
+        action(
+            "is.workflow.actions.dnd.getfocus",
+            {
+                "UUID": focus_id,
+                "CustomOutputName": "专注模式",
+            },
+        ),
+        url_encode_action(focus_enc_id, "编码专注模式", focus_id, "专注模式"),
+    ]
+    ids = {
+        "date": date_id,
+        "iso": iso_id,
+        "iso_enc": iso_enc_id,
+        "app": app_id,
+        "app_enc": app_enc_id,
+        "focus": focus_id,
+        "focus_enc": focus_enc_id,
+    }
+    if include_batch_id:
+        batch_id = stable_uuid(f"{prefix}:batch-id")
+        acts.append(format_date_action(batch_id, "批次号", date_id, "yyyyMMddHHmmss"))
+        ids["batch"] = batch_id
+    return acts, ids
 
 
 def if_start(
@@ -277,44 +365,245 @@ def build_workflow(
 
 
 def build_vault_share() -> dict:
-    """万能分享归档: Share Sheet entry for links, text clips, and single/multiple images."""
-    token_id = stable_uuid("vault-share:token")
-    if_has_input_grp = stable_uuid("vault-share:if-has-input")
-    ask_comment_id = stable_uuid("vault-share:ask-comment")
-    detect_img_id = stable_uuid("vault-share:detect-images")
-    if_img_grp = stable_uuid("vault-share:if-images")
-    encode_comment_id = stable_uuid("vault-share:encode-comment")
-    repeat_img_grp = stable_uuid("vault-share:repeat-images")
-    repeat_img_end_id = stable_uuid("vault-share:repeat-images-end")
-    convert_img_id = stable_uuid("vault-share:convert-image")
-    upload_img_id = stable_uuid("vault-share:upload-image")
-    detect_url_id = stable_uuid("vault-share:detect-url")
-    combined_note_id = stable_uuid("vault-share:combined-note")
-    upload_note_id = stable_uuid("vault-share:upload-note")
-    if_note_ok_grp = stable_uuid("vault-share:if-note-ok")
+    """万能分享归档 v3:
+    Priority order:
+      1. URL / Safari webpage (fixes cover-thumbnail misrouting + includes Safari rendered page_title & page_text)
+      2. PDF file (direct raw application/pdf upload to /capture?type=pdf)
+      3. Single / multiple images (JPEG 80% + batch_id/index/total + failure counter)
+      4. Plain text / clip fallback
+    Comment input uses zh-CN voice dictation with After Short Pause (auto-ends on short pause).
+    """
+    token_id = stable_uuid("vault-share-v3:token")
+    if_has_input_grp = stable_uuid("vault-share-v3:if-has-input")
 
-    img_url_prefix = "https://445201314.xyz/capture?type=screenshot&source=ios-share&comment="
+    ctx_actions, ctx = build_silent_context_actions("vault-share-v3", include_batch_id=True)
 
-    # Combined note body: "<comment>\n<shared content>" (so existing /capture note parser works immediately)
-    combined_str = f"{OBJ}\n{OBJ}"
-    combined_atts = {
-        0: out_ref(ask_comment_id, "附言"),
-        2: ext_input_ref(),
-    }
+    comment_id = stable_uuid("vault-share-v3:dictate-comment")
+    comment_enc_id = stable_uuid("vault-share-v3:encode-comment")
 
-    actions = [
+    # Priority 1: URL + Safari rendered page contents
+    detect_url_id = stable_uuid("vault-share-v3:detect-url")
+    if_url_grp = stable_uuid("vault-share-v3:if-url")
+    page_title_id = stable_uuid("vault-share-v3:safari-title")
+    page_text_id = stable_uuid("vault-share-v3:safari-contents")
+    url_note_id = stable_uuid("vault-share-v3:url-combined-note")
+    url_resp_id = stable_uuid("vault-share-v3:url-upload")
+    if_url_ok_grp = stable_uuid("vault-share-v3:if-url-ok")
+
+    # Priority 2: PDF direct upload
+    file_ext_id = stable_uuid("vault-share-v3:file-ext")
+    file_name_id = stable_uuid("vault-share-v3:file-name")
+    file_name_enc_id = stable_uuid("vault-share-v3:file-name-enc")
+    if_pdf_grp = stable_uuid("vault-share-v3:if-pdf")
+    pdf_resp_id = stable_uuid("vault-share-v3:pdf-upload")
+    if_pdf_ok_grp = stable_uuid("vault-share-v3:if-pdf-ok")
+
+    # Priority 3: Single / multi images with batch_id + index + total + fail counter
+    detect_img_id = stable_uuid("vault-share-v3:detect-images")
+    if_img_grp = stable_uuid("vault-share-v3:if-images")
+    img_count_id = stable_uuid("vault-share-v3:img-count")
+    zero_num_id = stable_uuid("vault-share-v3:zero-num")
+    repeat_img_grp = stable_uuid("vault-share-v3:repeat-images")
+    repeat_img_end_id = stable_uuid("vault-share-v3:repeat-images-end")
+    convert_img_id = stable_uuid("vault-share-v3:convert-image")
+    img_resp_id = stable_uuid("vault-share-v3:img-upload")
+    if_img_fail_grp = stable_uuid("vault-share-v3:if-img-fail")
+    inc_fail_id = stable_uuid("vault-share-v3:inc-fail")
+    if_any_fail_grp = stable_uuid("vault-share-v3:if-any-fail")
+
+    # Priority 4: Plain text / clip fallback
+    clip_note_id = stable_uuid("vault-share-v3:clip-combined-note")
+    clip_resp_id = stable_uuid("vault-share-v3:clip-upload")
+    if_clip_ok_grp = stable_uuid("vault-share-v3:if-clip-ok")
+
+    actions: list[dict] = [
         token_text_action(token_id),
         if_start(if_has_input_grp, ext_input_attachment(), 100),
+        *ctx_actions,
+        # Voice comment with short-pause auto-stop
         action(
-            "is.workflow.actions.ask",
+            "is.workflow.actions.dictatetext",
             {
-                "UUID": ask_comment_id,
-                "CustomOutputName": "附言",
-                "WFAskActionPrompt": "补充一句想法或标签（可留空直接点完成）",
-                "WFAskActionDefaultAnswer": "",
-                "WFInputType": "Text",
+                "UUID": comment_id,
+                "CustomOutputName": "语音附言",
+                "WFSpeechLanguage": "zh-CN",
+                "WFDictateTextStopListening": "After Short Pause",
             },
         ),
+        url_encode_action(comment_enc_id, "编码附言", comment_id, "语音附言"),
+        # --- Priority 1: URL / Webpage ---
+        action(
+            "is.workflow.actions.detect.link",
+            {
+                "UUID": detect_url_id,
+                "CustomOutputName": "提取链接",
+                "WFInput": ext_input_attachment(),
+            },
+        ),
+        if_start(if_url_grp, out_attachment(detect_url_id, "提取链接"), 100),
+        action(
+            "is.workflow.actions.properties.safariwebpage",
+            {
+                "UUID": page_title_id,
+                "CustomOutputName": "网页标题",
+                "WFInput": ext_input_attachment(),
+                "WFContentItemPropertyName": "Name",
+            },
+        ),
+        action(
+            "is.workflow.actions.properties.safariwebpage",
+            {
+                "UUID": page_text_id,
+                "CustomOutputName": "网页正文",
+                "WFInput": ext_input_attachment(),
+                "WFContentItemPropertyName": "Page Contents",
+            },
+        ),
+        action(
+            "is.workflow.actions.gettext",
+            {
+                "UUID": url_note_id,
+                "CustomOutputName": "链接整理内容",
+                "WFTextActionText": concat_token(
+                    [out_ref(comment_id, "语音附言"), "\n", ext_input_ref()]
+                ),
+            },
+        ),
+        action(
+            "is.workflow.actions.downloadurl",
+            {
+                "UUID": url_resp_id,
+                "CustomOutputName": "链接上传结果",
+                "WFURL": "https://445201314.xyz/capture",
+                "WFHTTPMethod": "POST",
+                "ShowHeaders": True,
+                "WFHTTPHeaders": dict_field(
+                    [
+                        bearer_header(token_id),
+                        ("Content-Type", token_string("application/json")),
+                    ]
+                ),
+                "WFHTTPBodyType": "JSON",
+                "WFJSONValues": dict_field(
+                    [
+                        ("type", token_string("note")),
+                        ("kind", token_string("url")),
+                        ("note", out_token(url_note_id, "链接整理内容")),
+                        ("url", out_token(detect_url_id, "提取链接")),
+                        ("comment", out_token(comment_id, "语音附言")),
+                        ("page_title", out_token(page_title_id, "网页标题")),
+                        ("page_text", out_token(page_text_id, "网页正文")),
+                        ("source", token_string("ios-share")),
+                        ("source_app", out_token(ctx["app"], "来源App")),
+                        ("focus_mode", out_token(ctx["focus"], "专注模式")),
+                        ("captured_at", out_token(ctx["iso"], "采集时间")),
+                    ]
+                ),
+            },
+        ),
+        if_start(if_url_ok_grp, out_attachment(url_resp_id, "链接上传结果"), 100),
+        action("is.workflow.actions.vibrate", {}),
+        action(
+            "is.workflow.actions.notification",
+            {
+                "WFNotificationActionTitle": "万能分享归档",
+                "WFNotificationActionBody": "链接与网页内容已发送至个人知识库整理，完成后推送提醒",
+                "WFNotificationActionSound": True,
+            },
+        ),
+        if_otherwise(if_url_ok_grp),
+        action(
+            "is.workflow.actions.setclipboard",
+            {
+                "WFInput": out_attachment(url_note_id, "链接整理内容"),
+            },
+        ),
+        action(
+            "is.workflow.actions.notification",
+            {
+                "WFNotificationActionTitle": "链接归档失败",
+                "WFNotificationActionBody": "网络或 Token 异常，链接与附言已复制到剪贴板防丢失",
+                "WFNotificationActionSound": True,
+            },
+        ),
+        if_end(if_url_ok_grp),
+        # --- Priority 2: Direct PDF Upload ---
+        if_otherwise(if_url_grp),
+        action(
+            "is.workflow.actions.properties.files",
+            {
+                "UUID": file_ext_id,
+                "CustomOutputName": "文件扩展名",
+                "WFInput": ext_input_attachment(),
+                "WFContentItemPropertyName": "File Extension",
+            },
+        ),
+        action(
+            "is.workflow.actions.properties.files",
+            {
+                "UUID": file_name_id,
+                "CustomOutputName": "文件名",
+                "WFInput": ext_input_attachment(),
+                "WFContentItemPropertyName": "Name",
+            },
+        ),
+        url_encode_action(file_name_enc_id, "编码文件名", file_name_id, "文件名"),
+        if_start(if_pdf_grp, out_attachment(file_ext_id, "文件扩展名"), 4, string_value="pdf"),
+        action(
+            "is.workflow.actions.downloadurl",
+            {
+                "UUID": pdf_resp_id,
+                "CustomOutputName": "PDF上传结果",
+                "WFURL": concat_token(
+                    [
+                        "https://445201314.xyz/capture?type=pdf&source=ios-share&filename=",
+                        out_ref(file_name_enc_id, "编码文件名"),
+                        "&comment=",
+                        out_ref(comment_enc_id, "编码附言"),
+                        "&source_app=",
+                        out_ref(ctx["app_enc"], "编码来源App"),
+                        "&focus_mode=",
+                        out_ref(ctx["focus_enc"], "编码专注模式"),
+                        "&captured_at=",
+                        out_ref(ctx["iso_enc"], "编码时间"),
+                    ]
+                ),
+                "WFHTTPMethod": "POST",
+                "ShowHeaders": True,
+                "WFHTTPHeaders": dict_field(
+                    [
+                        bearer_header(token_id),
+                        ("Content-Type", token_string("application/pdf")),
+                    ]
+                ),
+                "WFHTTPBodyType": "File",
+                "WFRequestVariable": ext_input_attachment(),
+            },
+        ),
+        if_start(if_pdf_ok_grp, out_attachment(pdf_resp_id, "PDF上传结果"), 100),
+        action("is.workflow.actions.vibrate", {}),
+        action(
+            "is.workflow.actions.notification",
+            {
+                "WFNotificationActionTitle": "PDF 已归档",
+                "WFNotificationActionBody": concat_token(
+                    ["PDF 文件「", out_ref(file_name_id, "文件名"), "」已上传至知识库解析"]
+                ),
+                "WFNotificationActionSound": True,
+            },
+        ),
+        if_otherwise(if_pdf_ok_grp),
+        action(
+            "is.workflow.actions.notification",
+            {
+                "WFNotificationActionTitle": "PDF 上传失败",
+                "WFNotificationActionBody": "网络或 Token 异常，请稍后重试上传该 PDF",
+                "WFNotificationActionSound": True,
+            },
+        ),
+        if_end(if_pdf_ok_grp),
+        # --- Priority 3: Pure Images (Single or Multi with batch_id + failure count) ---
+        if_otherwise(if_pdf_grp),
         action(
             "is.workflow.actions.detect.images",
             {
@@ -323,15 +612,30 @@ def build_vault_share() -> dict:
                 "WFInput": ext_input_attachment(),
             },
         ),
-        # Branch A: shared one or more images
         if_start(if_img_grp, out_attachment(detect_img_id, "分享图片"), 100),
         action(
-            "is.workflow.actions.urlencode",
+            "is.workflow.actions.count",
             {
-                "UUID": encode_comment_id,
-                "CustomOutputName": "编码附言",
-                "WFEncodeMode": "Encode",
-                "WFInput": out_token(ask_comment_id, "附言"),
+                "UUID": img_count_id,
+                "CustomOutputName": "图片总数",
+                "WFCountType": "Items",
+                "WFInput": out_attachment(detect_img_id, "分享图片"),
+                "Input": out_attachment(detect_img_id, "分享图片"),
+            },
+        ),
+        action(
+            "is.workflow.actions.number",
+            {
+                "UUID": zero_num_id,
+                "CustomOutputName": "初始失败数",
+                "WFNumberActionNumber": 0,
+            },
+        ),
+        action(
+            "is.workflow.actions.setvariable",
+            {
+                "WFVariableName": "FailCount",
+                "WFInput": out_attachment(zero_num_id, "初始失败数"),
             },
         ),
         repeat_each_start(repeat_img_grp, out_attachment(detect_img_id, "分享图片")),
@@ -349,11 +653,25 @@ def build_vault_share() -> dict:
         action(
             "is.workflow.actions.downloadurl",
             {
-                "UUID": upload_img_id,
+                "UUID": img_resp_id,
                 "CustomOutputName": "图片上传结果",
-                "WFURL": token_string(
-                    img_url_prefix + OBJ,
-                    {len(img_url_prefix): out_ref(encode_comment_id, "编码附言")},
+                "WFURL": concat_token(
+                    [
+                        "https://445201314.xyz/capture?type=screenshot&source=ios-share&batch_id=",
+                        out_ref(ctx["batch"], "批次号"),
+                        "&index=",
+                        var_ref("Repeat Index"),
+                        "&total=",
+                        out_ref(img_count_id, "图片总数"),
+                        "&comment=",
+                        out_ref(comment_enc_id, "编码附言"),
+                        "&source_app=",
+                        out_ref(ctx["app_enc"], "编码来源App"),
+                        "&focus_mode=",
+                        out_ref(ctx["focus_enc"], "编码专注模式"),
+                        "&captured_at=",
+                        out_ref(ctx["iso_enc"], "编码时间"),
+                    ]
                 ),
                 "WFHTTPMethod": "POST",
                 "ShowHeaders": True,
@@ -367,39 +685,82 @@ def build_vault_share() -> dict:
                 "WFRequestVariable": out_attachment(convert_img_id, "压缩图片"),
             },
         ),
+        # Count per-image failures (101 = does not have any value)
+        if_start(if_img_fail_grp, out_attachment(img_resp_id, "图片上传结果"), 101),
+        action(
+            "is.workflow.actions.math",
+            {
+                "UUID": inc_fail_id,
+                "CustomOutputName": "累计失败数",
+                "WFInput": var_attachment("FailCount"),
+                "WFMathOperation": "+",
+                "WFMathOperand": 1,
+            },
+        ),
+        action(
+            "is.workflow.actions.setvariable",
+            {
+                "WFVariableName": "FailCount",
+                "WFInput": out_attachment(inc_fail_id, "累计失败数"),
+            },
+        ),
+        if_end(if_img_fail_grp),
         repeat_each_end(repeat_img_grp, repeat_img_end_id),
+        if_start(if_any_fail_grp, var_attachment("FailCount"), 2, number_value="0"),
+        action(
+            "is.workflow.actions.notification",
+            {
+                "WFNotificationActionTitle": "部分图片上传失败",
+                "WFNotificationActionBody": concat_token(
+                    [
+                        "共 ",
+                        out_ref(img_count_id, "图片总数"),
+                        " 张图片，其中 ",
+                        var_ref("FailCount"),
+                        " 张失败（批次 ",
+                        out_ref(ctx["batch"], "批次号"),
+                        "）",
+                    ]
+                ),
+                "WFNotificationActionSound": True,
+            },
+        ),
+        if_otherwise(if_any_fail_grp),
         action("is.workflow.actions.vibrate", {}),
         action(
             "is.workflow.actions.notification",
             {
-                "WFNotificationActionTitle": "万能分享归档",
-                "WFNotificationActionBody": "图片已压缩上传至个人知识库整理，完成后推送提醒",
+                "WFNotificationActionTitle": "图片已批量归档",
+                "WFNotificationActionBody": concat_token(
+                    [
+                        "已压缩上传 ",
+                        out_ref(img_count_id, "图片总数"),
+                        " 张图片（批次 ",
+                        out_ref(ctx["batch"], "批次号"),
+                        "），AI 整理完推送提醒",
+                    ]
+                ),
                 "WFNotificationActionSound": True,
             },
         ),
-        # Branch B: shared link / webpage / text clip
+        if_end(if_any_fail_grp),
+        # --- Priority 4: Plain Text / Clip Fallback ---
         if_otherwise(if_img_grp),
-        action(
-            "is.workflow.actions.detect.link",
-            {
-                "UUID": detect_url_id,
-                "CustomOutputName": "提取链接",
-                "WFInput": ext_input_attachment(),
-            },
-        ),
         action(
             "is.workflow.actions.gettext",
             {
-                "UUID": combined_note_id,
-                "CustomOutputName": "整理内容",
-                "WFTextActionText": token_string(combined_str, combined_atts),
+                "UUID": clip_note_id,
+                "CustomOutputName": "文本整理内容",
+                "WFTextActionText": concat_token(
+                    [out_ref(comment_id, "语音附言"), "\n", ext_input_ref()]
+                ),
             },
         ),
         action(
             "is.workflow.actions.downloadurl",
             {
-                "UUID": upload_note_id,
-                "CustomOutputName": "上传结果",
+                "UUID": clip_resp_id,
+                "CustomOutputName": "文本上传结果",
                 "WFURL": "https://445201314.xyz/capture",
                 "WFHTTPMethod": "POST",
                 "ShowHeaders": True,
@@ -413,49 +774,53 @@ def build_vault_share() -> dict:
                 "WFJSONValues": dict_field(
                     [
                         ("type", token_string("note")),
-                        ("note", out_token(combined_note_id, "整理内容")),
-                        ("url", out_token(detect_url_id, "提取链接")),
-                        ("comment", out_token(ask_comment_id, "附言")),
+                        ("kind", token_string("clip")),
+                        ("note", out_token(clip_note_id, "文本整理内容")),
+                        ("comment", out_token(comment_id, "语音附言")),
                         ("source", token_string("ios-share")),
-                        ("captured_at", token_string(OBJ, {0: current_date_ref()})),
+                        ("source_app", out_token(ctx["app"], "来源App")),
+                        ("focus_mode", out_token(ctx["focus"], "专注模式")),
+                        ("captured_at", out_token(ctx["iso"], "采集时间")),
                     ]
                 ),
             },
         ),
-        if_start(if_note_ok_grp, out_attachment(upload_note_id, "上传结果"), 100),
+        if_start(if_clip_ok_grp, out_attachment(clip_resp_id, "文本上传结果"), 100),
         action("is.workflow.actions.vibrate", {}),
         action(
             "is.workflow.actions.notification",
             {
                 "WFNotificationActionTitle": "万能分享归档",
-                "WFNotificationActionBody": "已发送至个人知识库整理，完成后推送提醒",
+                "WFNotificationActionBody": "文本摘录已发送至个人知识库整理，完成后推送提醒",
                 "WFNotificationActionSound": True,
             },
         ),
-        if_otherwise(if_note_ok_grp),
+        if_otherwise(if_clip_ok_grp),
         action(
             "is.workflow.actions.setclipboard",
             {
-                "WFInput": out_attachment(combined_note_id, "整理内容"),
+                "WFInput": out_attachment(clip_note_id, "文本整理内容"),
             },
         ),
         action(
             "is.workflow.actions.notification",
             {
-                "WFNotificationActionTitle": "分享归档失败",
+                "WFNotificationActionTitle": "文本归档失败",
                 "WFNotificationActionBody": "网络或 Token 异常，内容已复制到剪贴板防丢失",
                 "WFNotificationActionSound": True,
             },
         ),
-        if_end(if_note_ok_grp),
+        if_end(if_clip_ok_grp),
         if_end(if_img_grp),
-        # If invoked directly without Share Sheet input
+        if_end(if_pdf_grp),
+        if_end(if_url_grp),
+        # Invoked directly without Share Sheet input
         if_otherwise(if_has_input_grp),
         action(
             "is.workflow.actions.notification",
             {
                 "WFNotificationActionTitle": "万能分享归档",
-                "WFNotificationActionBody": "请在 Safari、微信、小红书或相册中点击「共享 → 万能分享归档」使用",
+                "WFNotificationActionBody": "请在 Safari、微信、小红书、PDF 或相册中点击「共享 → 万能分享归档」使用",
                 "WFNotificationActionSound": False,
             },
         ),
@@ -483,37 +848,18 @@ def build_vault_share() -> dict:
 
 
 def build_vault_screenshot() -> dict:
-    """截屏一键归档: instant screenshot (or shared image) + source app + JPEG compress + camera roll fallback."""
-    token_id = stable_uuid("vault-screenshot:token")
-    app_id = stable_uuid("vault-screenshot:current-app")
-    encode_app_id = stable_uuid("vault-screenshot:encode-app")
-    if_shared_grp = stable_uuid("vault-screenshot:if-shared")
-    shot_id = stable_uuid("vault-screenshot:takescreenshot")
-    convert_id = stable_uuid("vault-screenshot:convert-jpeg")
-    resp_id = stable_uuid("vault-screenshot:downloadurl")
-    if_ok_grp = stable_uuid("vault-screenshot:if-ok")
+    """截屏一键归档 v3: instant screenshot (or shared image) + silent metadata + JPEG 80% + Camera Roll fallback."""
+    token_id = stable_uuid("vault-screenshot-v3:token")
+    ctx_actions, ctx = build_silent_context_actions("vault-screenshot-v3")
+    if_shared_grp = stable_uuid("vault-screenshot-v3:if-shared")
+    shot_id = stable_uuid("vault-screenshot-v3:takescreenshot")
+    convert_id = stable_uuid("vault-screenshot-v3:convert-jpeg")
+    resp_id = stable_uuid("vault-screenshot-v3:downloadurl")
+    if_ok_grp = stable_uuid("vault-screenshot-v3:if-ok")
 
-    url_prefix = "https://445201314.xyz/capture?type=screenshot&source_app="
-
-    actions = [
+    actions: list[dict] = [
         token_text_action(token_id),
-        action(
-            "is.workflow.actions.getcurrentapp",
-            {
-                "UUID": app_id,
-                "CustomOutputName": "来源App",
-            },
-        ),
-        action(
-            "is.workflow.actions.urlencode",
-            {
-                "UUID": encode_app_id,
-                "CustomOutputName": "编码来源App",
-                "WFEncodeMode": "Encode",
-                "WFInput": out_token(app_id, "来源App"),
-            },
-        ),
-        # Support both Share Sheet image input and direct instant screenshot
+        *ctx_actions,
         if_start(if_shared_grp, ext_input_attachment(), 100),
         action(
             "is.workflow.actions.setvariable",
@@ -554,9 +900,15 @@ def build_vault_screenshot() -> dict:
             {
                 "UUID": resp_id,
                 "CustomOutputName": "上传结果",
-                "WFURL": token_string(
-                    url_prefix + OBJ,
-                    {len(url_prefix): out_ref(encode_app_id, "编码来源App")},
+                "WFURL": concat_token(
+                    [
+                        "https://445201314.xyz/capture?type=screenshot&source=ios-screenshot&source_app=",
+                        out_ref(ctx["app_enc"], "编码来源App"),
+                        "&focus_mode=",
+                        out_ref(ctx["focus_enc"], "编码专注模式"),
+                        "&captured_at=",
+                        out_ref(ctx["iso_enc"], "编码时间"),
+                    ]
                 ),
                 "WFHTTPMethod": "POST",
                 "ShowHeaders": True,
@@ -610,31 +962,44 @@ def build_vault_screenshot() -> dict:
 
 
 def build_vault_voice() -> dict:
-    """语音助手: merged Voice Note + Ask Vault with anti-empty check, mute-safe TTS, and clipboard fallback."""
-    token_id = stable_uuid("vault-voice:token")
-    menu_grp = stable_uuid("vault-voice:menu")
+    """知识库语音助手 v3:
+      1. 一键语音速记（听写文本，短暂停顿自动结束 + 失败复制剪贴板）
+      2. 长语音录音归档（直接录 .m4a 音频上传云端转写 + 失败存 iCloud 文件）
+      3. 快捷问知识库（听写提问 + 静音防社死音量检测 + 显示结果）
+    """
+    token_id = stable_uuid("vault-voice-v3:token")
+    ctx_actions, ctx = build_silent_context_actions("vault-voice-v3")
+    menu_grp = stable_uuid("vault-voice-v3:menu")
 
-    # Branch 1: Voice Note
-    note_dictate_id = stable_uuid("vault-voice:note-dictate")
-    note_if_text_grp = stable_uuid("vault-voice:note-if-text")
-    note_resp_id = stable_uuid("vault-voice:note-resp")
-    note_if_ok_grp = stable_uuid("vault-voice:note-if-ok")
+    # Mode 1: Fast dictation note
+    note_dictate_id = stable_uuid("vault-voice-v3:note-dictate")
+    note_if_text_grp = stable_uuid("vault-voice-v3:note-if-text")
+    note_resp_id = stable_uuid("vault-voice-v3:note-resp")
+    note_if_ok_grp = stable_uuid("vault-voice-v3:note-if-ok")
 
-    # Branch 2: Ask Vault
-    ask_dictate_id = stable_uuid("vault-voice:ask-dictate")
-    ask_if_text_grp = stable_uuid("vault-voice:ask-if-text")
-    ask_resp_id = stable_uuid("vault-voice:ask-resp")
-    ask_if_ok_grp = stable_uuid("vault-voice:ask-if-ok")
-    vol_id = stable_uuid("vault-voice:volume")
-    vol_if_grp = stable_uuid("vault-voice:if-volume")
+    # Mode 2: Long audio recording (.m4a file upload)
+    rec_id = stable_uuid("vault-voice-v3:record-audio")
+    rec_if_audio_grp = stable_uuid("vault-voice-v3:rec-if-audio")
+    rec_resp_id = stable_uuid("vault-voice-v3:rec-resp")
+    rec_if_ok_grp = stable_uuid("vault-voice-v3:rec-if-ok")
 
-    menu_note = "一键语音速记"
+    # Mode 3: Ask vault
+    ask_dictate_id = stable_uuid("vault-voice-v3:ask-dictate")
+    ask_if_text_grp = stable_uuid("vault-voice-v3:ask-if-text")
+    ask_resp_id = stable_uuid("vault-voice-v3:ask-resp")
+    ask_if_ok_grp = stable_uuid("vault-voice-v3:ask-if-ok")
+    vol_id = stable_uuid("vault-voice-v3:volume")
+    vol_if_grp = stable_uuid("vault-voice-v3:if-volume")
+
+    menu_note = "一键语音速记（听写）"
+    menu_audio = "长语音录音归档（音频）"
     menu_ask = "快捷问知识库"
 
-    actions = [
+    actions: list[dict] = [
         token_text_action(token_id),
-        menu_start(menu_grp, "个人知识库语音助手", [menu_note, menu_ask]),
-        # --- Case 1: 一键语音速记 ---
+        *ctx_actions,
+        menu_start(menu_grp, "个人知识库语音助手", [menu_note, menu_audio, menu_ask]),
+        # --- Case 1: 一键语音速记（听写） ---
         menu_case(menu_grp, menu_note),
         action(
             "is.workflow.actions.dictatetext",
@@ -642,7 +1007,7 @@ def build_vault_voice() -> dict:
                 "UUID": note_dictate_id,
                 "CustomOutputName": "速记内容",
                 "WFSpeechLanguage": "zh-CN",
-                "WFDictateTextStopListening": "After Pause",
+                "WFDictateTextStopListening": "After Short Pause",
             },
         ),
         if_start(note_if_text_grp, out_attachment(note_dictate_id, "速记内容"), 100),
@@ -666,7 +1031,9 @@ def build_vault_voice() -> dict:
                         ("type", token_string("note")),
                         ("note", out_token(note_dictate_id, "速记内容")),
                         ("source", token_string("ios-voice")),
-                        ("captured_at", token_string(OBJ, {0: current_date_ref()})),
+                        ("source_app", out_token(ctx["app"], "来源App")),
+                        ("focus_mode", out_token(ctx["focus"], "专注模式")),
+                        ("captured_at", out_token(ctx["iso"], "采集时间")),
                     ]
                 ),
             },
@@ -698,7 +1065,76 @@ def build_vault_voice() -> dict:
         ),
         if_end(note_if_ok_grp),
         if_end(note_if_text_grp),
-        # --- Case 2: 快捷问知识库 ---
+        # --- Case 2: 长语音录音归档（音频文件） ---
+        menu_case(menu_grp, menu_audio),
+        action(
+            "is.workflow.actions.recordaudio",
+            {
+                "UUID": rec_id,
+                "CustomOutputName": "录音文件",
+                "WFRecordingCompression": "Normal",
+                "WFRecordingStart": "Immediately",
+                "WFRecordingEnd": "On Tap",
+            },
+        ),
+        if_start(rec_if_audio_grp, out_attachment(rec_id, "录音文件"), 100),
+        action(
+            "is.workflow.actions.downloadurl",
+            {
+                "UUID": rec_resp_id,
+                "CustomOutputName": "录音上传结果",
+                "WFURL": concat_token(
+                    [
+                        "https://445201314.xyz/capture?type=audio&source=ios-audio&source_app=",
+                        out_ref(ctx["app_enc"], "编码来源App"),
+                        "&focus_mode=",
+                        out_ref(ctx["focus_enc"], "编码专注模式"),
+                        "&captured_at=",
+                        out_ref(ctx["iso_enc"], "编码时间"),
+                    ]
+                ),
+                "WFHTTPMethod": "POST",
+                "ShowHeaders": True,
+                "WFHTTPHeaders": dict_field(
+                    [
+                        bearer_header(token_id),
+                        ("Content-Type", token_string("audio/mp4")),
+                    ]
+                ),
+                "WFHTTPBodyType": "File",
+                "WFRequestVariable": out_attachment(rec_id, "录音文件"),
+            },
+        ),
+        if_start(rec_if_ok_grp, out_attachment(rec_resp_id, "录音上传结果"), 100),
+        action("is.workflow.actions.vibrate", {}),
+        action(
+            "is.workflow.actions.notification",
+            {
+                "WFNotificationActionTitle": "长语音已归档",
+                "WFNotificationActionBody": "录音文件已上传至个人知识库转写整理，完成后推送提醒",
+                "WFNotificationActionSound": True,
+            },
+        ),
+        if_otherwise(rec_if_ok_grp),
+        action(
+            "is.workflow.actions.documentpicker.save",
+            {
+                "WFInput": out_attachment(rec_id, "录音文件"),
+                "WFAskWhereToSave": False,
+                "WFFileDestinationPath": "vault-failed-audio/",
+            },
+        ),
+        action(
+            "is.workflow.actions.notification",
+            {
+                "WFNotificationActionTitle": "录音上传失败",
+                "WFNotificationActionBody": "已自动保存录音至 iCloud/Shortcuts/vault-failed-audio 防丢失",
+                "WFNotificationActionSound": True,
+            },
+        ),
+        if_end(rec_if_ok_grp),
+        if_end(rec_if_audio_grp),
+        # --- Case 3: 快捷问知识库 ---
         menu_case(menu_grp, menu_ask),
         action(
             "is.workflow.actions.dictatetext",
@@ -706,7 +1142,7 @@ def build_vault_voice() -> dict:
                 "UUID": ask_dictate_id,
                 "CustomOutputName": "提问内容",
                 "WFSpeechLanguage": "zh-CN",
-                "WFDictateTextStopListening": "After Pause",
+                "WFDictateTextStopListening": "After Short Pause",
             },
         ),
         if_start(ask_if_text_grp, out_attachment(ask_dictate_id, "提问内容"), 100),
@@ -741,7 +1177,6 @@ def build_vault_voice() -> dict:
                 "WFDeviceDetail": "Current Volume",
             },
         ),
-        # Only speak aloud when device volume > 0 (mute-safe)
         if_start(vol_if_grp, out_attachment(vol_id, "当前音量"), 2, number_value="0"),
         action(
             "is.workflow.actions.speaktext",
@@ -796,6 +1231,7 @@ def validate_workflow(filename: str, wf: dict) -> None:
     assert q["Text"] == TOKEN_PROMPT
 
     seen_uuids: set[str] = set()
+    defined_vars: set[str] = {"Repeat Item", "Repeat Index"}
     control_stack: list[tuple[str, str, list[str] | None, list[str]]] = []
     uses_ext_input = False
 
@@ -806,6 +1242,11 @@ def validate_workflow(filename: str, wf: dict) -> None:
                 uid = obj.get("OutputUUID")
                 assert uid in seen_uuids, (
                     f"{filename}: OutputUUID {uid} referenced before being defined"
+                )
+            elif obj.get("Type") == "Variable" and "VariableName" in obj:
+                vname = obj["VariableName"]
+                assert vname in defined_vars, (
+                    f"{filename}: Variable {vname!r} referenced before being defined"
                 )
             elif obj.get("Type") == "ExtensionInput":
                 uses_ext_input = True
@@ -831,6 +1272,15 @@ def validate_workflow(filename: str, wf: dict) -> None:
         aid = act["WFWorkflowActionIdentifier"]
         params = act["WFWorkflowActionParameters"]
         check_refs(params)
+
+        if aid == "is.workflow.actions.setvariable":
+            defined_vars.add(params["WFVariableName"])
+        if aid == "is.workflow.actions.count":
+            assert params.get("Input") == params.get("WFInput"), (
+                f"{filename}: count action must mirror WFInput into Input"
+            )
+        if aid == "is.workflow.actions.format.date":
+            assert params.get("WFDate"), f"{filename}: format.date missing WFDate"
 
         if "UUID" in params:
             uid = params["UUID"]
