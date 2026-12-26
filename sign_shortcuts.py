@@ -8,9 +8,9 @@ import struct
 from pathlib import Path
 
 SHORTCUT_FILES = [
-    "vault-ask.shortcut",
-    "vault-note.shortcut",
+    "vault-share.shortcut",
     "vault-screenshot.shortcut",
+    "vault-voice.shortcut",
 ]
 
 
@@ -22,7 +22,6 @@ def verify_aea1(path: Path) -> None:
         raise ValueError(f"{path.name}: expected b'AEA1' header, got {header!r}")
     if size < 4096:
         raise ValueError(f"{path.name}: signed file unexpectedly small ({size} bytes)")
-    # AEA1 header: 4-byte magic ("AEA1"), 4-byte profile/flags, 4-byte auth_data_len (LE)
     profile_and_flags, auth_data_len = struct.unpack("<II", data[4:12])
     auth_data = data[12 : 12 + auth_data_len]
     has_apple_marker = b"Apple" in auth_data
