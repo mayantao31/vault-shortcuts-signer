@@ -1,0 +1,90 @@
+name: Sign and Release iOS Shortcuts
+
+on:
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: "GitHub Release tag"
+        required: false
+        default: "v1.0.0"
+  push:
+    branches:
+      - main
+    paths:
+      - "generate_shortcuts.py"
+      - ".github/workflows/sign-shortcuts.yml"
+
+permissions:
+  contents: write
+
+jobs:
+  sign-and-release:
+    runs-on: macos-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Generate unsigned binary plist shortcuts
+        run: |
+          python3 generate_shortcuts.py --out-dir dist/unsigned
+          for f in dist/unsigned/*.shortcut; do
+            plutil -lint "$f"
+          done
+
+      - name: Sign shortcuts with Apple shortcuts CLI
+        run: |
+          mkdir -p dist/signed
+          for name in vault-ask.shortcut vault-note.shortcut vault-screenshot.shortcut; do
+            echo "Signing ${name}..."
+            shortcuts sign --mode anyone \
+              --input "dist/unsigned/${name}" \
+              --output "dist/signed/${name}"
+          done
+
+      - name: Verify signed AEA headers and file integrity
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+
+          files = [
+              "vault-ask.shortcut",
+              "vault-note.shortcut",
+              "vault-screenshot.shortcut",
+          ]
+          for name in files:
+              p = Path("dist/signed") / name
+              assert p.exists(), f"Missing signed file: {p}"
+              data = p.read_bytes()
+              header = data[:4]
+              size = len(data)
+              print(f"{name}: {size} bytes, header={header!r} ({header.hex()})")
+              assert size > 1024, f"{name}: signed file unexpectedly small ({size} bytes)"
+              assert header == b"AEA1", f"{name}: expected Apple AEA1 signature header, got {header!r}"
+          print("All 3 signed .shortcut files passed AEA1 verification.")
+          PY
+
+      - name: Upload workflow artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: signed-shortcuts
+          path: dist/signed/*.shortcut
+
+      - name: Publish signed shortcuts to GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ inputs.release_tag || 'v1.0.0' }}
+        run: |
+          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            gh release upload "$RELEASE_TAG" \
+              dist/signed/vault-ask.shortcut \
+              dist/signed/vault-note.shortcut \
+              dist/signed/vault-screenshot.shortcut \
+              --clobber
+          else
+            gh release create "$RELEASE_TAG" \
+              dist/signed/vault-ask.shortcut \
+              dist/signed/vault-note.shortcut \
+              dist/signed/vault-screenshot.shortcut \
+              --title "Signed Keyless iOS Shortcuts (${RELEASE_TAG})" \
+              --notes "Keyless iOS 17/18 Shortcuts signed via macOS \`shortcuts sign --mode anyone\`. Each shortcut prompts once for your personal knowledge vault Token on import via native \`WFWorkflowImportQuestions\`."
+          fi

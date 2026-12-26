@@ -1,2 +1,9 @@
 # vault-shortcuts-signer
-Generate and sign keyless iOS Shortcuts for personal knowledge vault via macOS GitHub Actions
+
+Generates and signs 3 keyless iOS 17/18 `.shortcut` files via macOS GitHub Actions (`shortcuts sign --mode anyone`):
+
+1. `vault-ask.shortcut` — 快捷问知识库
+2. `vault-note.shortcut` — 一键语音速记
+3. `vault-screenshot.shortcut` — 截屏一键归档
+
+No real tokens or passwords are stored anywhere in this repository or in the generated `.shortcut` files. Each shortcut uses native Apple `WFWorkflowImportQuestions` to prompt once for your personal knowledge vault token during iPhone import.
